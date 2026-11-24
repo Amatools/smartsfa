@@ -128,6 +128,20 @@ class WebPortalAvailableBillingPlan {
   }
 }
 
+class WebPortalCheckoutPlansResult {
+  const WebPortalCheckoutPlansResult({
+    required this.plans,
+    required this.billingProvider,
+    required this.providerSelectionSource,
+    required this.hasLinkedContract,
+  });
+
+  final List<WebPortalAvailableBillingPlan> plans;
+  final String billingProvider;
+  final String providerSelectionSource;
+  final bool hasLinkedContract;
+}
+
 class WebPortalBillingService {
   WebPortalBillingService({
     http.Client? httpClient,
@@ -293,7 +307,7 @@ class WebPortalBillingService {
       );
     }
 
-    final response = await _httpClient
+    var response = await _httpClient
         .post(
           Uri.parse(createCheckoutSessionUrl),
           headers: <String, String>{
@@ -312,7 +326,39 @@ class WebPortalBillingService {
         )
         .timeout(const Duration(seconds: 40));
 
-    final payload = _decodeMap(response.body);
+    var payload = _decodeMap(response.body);
+    if (response.statusCode != 200 && quoteId.isEmpty) {
+      final recoveredQuoteId = await _createQuoteForCheckoutWhenSupported(
+        idToken: idToken,
+        tenantId: normalizedTenantId,
+        billingPlanKey: normalizedBillingPlanKey,
+        addonSeats: normalizedAddonSeats,
+      );
+
+      if (recoveredQuoteId.isNotEmpty) {
+        quoteId = recoveredQuoteId;
+        response = await _httpClient
+            .post(
+              Uri.parse(createCheckoutSessionUrl),
+              headers: <String, String>{
+                'Accept': 'application/json',
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $idToken',
+              },
+              body: jsonEncode(<String, Object?>{
+                'tenantId': normalizedTenantId,
+                'billingPlanKey': normalizedBillingPlanKey,
+                'successUrl': successUrl.trim(),
+                'cancelUrl': cancelUrl.trim(),
+                'addonSeats': normalizedAddonSeats,
+                'quoteId': quoteId,
+              }),
+            )
+            .timeout(const Duration(seconds: 40));
+        payload = _decodeMap(response.body);
+      }
+    }
+
     if (response.statusCode != 200) {
       throw StateError(
         _readErrorMessage(
@@ -425,7 +471,7 @@ class WebPortalBillingService {
     );
   }
 
-  Future<List<WebPortalAvailableBillingPlan>> listAvailableCheckoutPlans({
+  Future<WebPortalCheckoutPlansResult> listAvailableCheckoutPlans({
     required String tenantId,
   }) async {
     final idToken = await _requireIdToken();
@@ -454,19 +500,24 @@ class WebPortalBillingService {
     }
 
     final rawPlans = payload['plans'];
-    if (rawPlans is! List) {
-      return const <WebPortalAvailableBillingPlan>[];
-    }
+    final plans = rawPlans is! List
+        ? const <WebPortalAvailableBillingPlan>[]
+        : rawPlans
+              .whereType<Map>()
+              .map(
+                (item) => WebPortalAvailableBillingPlan.fromMap(
+                  item.map((key, value) => MapEntry(key.toString(), value)),
+                ),
+              )
+              .where((plan) => plan.billingPlanKey.isNotEmpty)
+              .toList(growable: false);
 
-    return rawPlans
-        .whereType<Map>()
-        .map(
-          (item) => WebPortalAvailableBillingPlan.fromMap(
-            item.map((key, value) => MapEntry(key.toString(), value)),
-          ),
-        )
-        .where((plan) => plan.billingPlanKey.isNotEmpty)
-        .toList(growable: false);
+    return WebPortalCheckoutPlansResult(
+      plans: plans,
+      billingProvider: _readString(payload['billingProvider']),
+      providerSelectionSource: _readString(payload['providerSelectionSource']),
+      hasLinkedContract: payload['hasLinkedContract'] == true,
+    );
   }
 
   Future<WebPortalBillingSelfServiceResult> manageBillingSelfService({

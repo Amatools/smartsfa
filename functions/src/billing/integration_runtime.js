@@ -238,6 +238,7 @@ async function loadBillingProviderRuntime({
 module.exports = {
   ASAAS_DEFAULT_WEBHOOK_EVENTS,
   STRIPE_DEFAULT_WEBHOOK_EVENTS,
+  loadAsaasIntegrationRuntime,
   loadBillingProviderRuntime,
   loadStripeIntegrationRuntime,
   readAsaasIntegrationConfig,

@@ -206,6 +206,7 @@ async function createAsaasCheckoutSession({
   resolveAsaasPlanMapping,
   buildAsaasCheckoutPayload,
   fetchAsaasApiJson,
+  createAsaasBillingQuote,
 }) {
   const billingPlanKey = normalizeBillingPlanKey(payload?.billingPlanKey);
   if (!billingPlanKey) {
@@ -218,15 +219,49 @@ async function createAsaasCheckoutSession({
     };
   }
 
-  const quoteId = normalizeQuoteId(payload?.quoteId);
+  let quoteId = normalizeQuoteId(payload?.quoteId);
   if (!quoteId) {
-    return {
-      ok: false,
-      status: 400,
-      error: 'invalid_payload',
-      message: 'quoteId e obrigatorio para checkout Asaas.',
-      body: null,
-    };
+    if (typeof createAsaasBillingQuote !== 'function') {
+      return {
+        ok: false,
+        status: 400,
+        error: 'invalid_payload',
+        message: 'quoteId e obrigatorio para checkout Asaas.',
+        body: null,
+      };
+    }
+
+    const quoteResult = await createAsaasBillingQuote({
+      firestore,
+      tenantId,
+      tenantData,
+      payload,
+      providerSelection,
+    });
+
+    if (!quoteResult?.ok) {
+      return {
+        ok: false,
+        status: Number(quoteResult?.status ?? 409),
+        error: String(quoteResult?.error ?? 'provider_quote_failed').trim() ||
+          'provider_quote_failed',
+        message:
+          String(quoteResult?.message ?? '').trim() ||
+          'Falha ao gerar quote para checkout Asaas.',
+        body: null,
+      };
+    }
+
+    quoteId = normalizeQuoteId(quoteResult?.body?.quoteId);
+    if (!quoteId) {
+      return {
+        ok: false,
+        status: 502,
+        error: 'provider_invalid_response',
+        message: 'Resposta invalida ao gerar quote para checkout Asaas.',
+        body: null,
+      };
+    }
   }
 
   const callbackResolution = resolveAsaasCallbackUrls({
@@ -353,6 +388,10 @@ async function createAsaasCheckoutSession({
     {
       billingProvider: billingProviderAsaas,
       billingPlanKey: resolvedPlan.mapping.billingPlanKey,
+      billingSeatsIncluded: Math.max(
+        0,
+        Math.floor(Number(resolvedPlan.mapping.includedSeats ?? 0) || 0),
+      ),
       billingQuoteId: quoteForCheckout.quoteId,
       billingUpdatedAt: nowIso,
       asaasCheckoutId: checkoutSessionId,

@@ -17,11 +17,41 @@ class _MaintainerBillingWorkspaceRow {
     required this.workspace,
     required this.ownerMembership,
     required this.ownerAccount,
+    required this.activeMembersCount,
   });
 
   final MaintainerTenantBillingWorkspace workspace;
   final MaintainerUserTenantMembership? ownerMembership;
   final MaintainerUserAccount? ownerAccount;
+  final int activeMembersCount;
+}
+
+class _MaintainerBillingSeatTotals {
+  const _MaintainerBillingSeatTotals({
+    required this.totalSeats,
+    required this.activeMembers,
+    required this.regularMembers,
+    required this.irregularMembers,
+  });
+
+  final int totalSeats;
+  final int activeMembers;
+  final int regularMembers;
+  final int irregularMembers;
+}
+
+class _MaintainerManualSeatAdjustmentInput {
+  const _MaintainerManualSeatAdjustmentInput({
+    required this.includedSeats,
+    required this.addonSeats,
+    required this.overrideDays,
+    required this.reason,
+  });
+
+  final int includedSeats;
+  final int addonSeats;
+  final int overrideDays;
+  final String reason;
 }
 
 class _MaintainerBillingTablePageModel {
@@ -98,6 +128,8 @@ enum _MaintainerBillingAction {
   grant7days,
   grant30days,
   normalizeBilling,
+  adjustSeatsManual,
+  reconcileAsaas,
   suspendBilling,
   clearPlanLink,
   requestCloseWorkspace,

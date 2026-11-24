@@ -43,6 +43,7 @@ const {
   ASAAS_DEFAULT_WEBHOOK_EVENTS,
   STRIPE_DEFAULT_WEBHOOK_EVENTS,
   loadBillingProviderRuntime,
+  loadAsaasIntegrationRuntime,
   loadStripeIntegrationRuntime,
   readAsaasIntegrationConfig,
 } = require('./src/billing/integration_runtime');
@@ -949,8 +950,12 @@ exports.handleAsaasWebhook = onRequest(
 
     const firestore = admin.firestore();
     const integrationConfig = await readAsaasIntegrationConfig(firestore);
-    const sandboxToken = getAsaasWebhookTokenForEnvironment('sandbox');
-    const productionToken = getAsaasWebhookTokenForEnvironment('production');
+    const sandboxToken = String(
+      process.env.ASAAS_WEBHOOK_TOKEN_SANDBOX ?? '',
+    ).trim();
+    const productionToken = String(
+      process.env.ASAAS_WEBHOOK_TOKEN_PRODUCTION ?? '',
+    ).trim();
 
     if (!sandboxToken && !productionToken) {
       response.status(503).json({
@@ -961,8 +966,16 @@ exports.handleAsaasWebhook = onRequest(
       return;
     }
 
+    const authorizationHeader = String(request.headers.authorization ?? '').trim();
+    const tokenFromAuthorization = authorizationHeader.toLowerCase().startsWith('bearer ')
+      ? authorizationHeader.slice(7).trim()
+      : '';
     const tokenHeader = String(
-      request.headers['asaas-access-token'] ?? '',
+      request.headers['asaas-access-token'] ??
+        request.headers['access_token'] ??
+        request.headers['access-token'] ??
+        tokenFromAuthorization ??
+        '',
     ).trim();
     if (!tokenHeader) {
       response.status(401).json({
@@ -1025,47 +1038,67 @@ exports.handleAsaasWebhook = onRequest(
     const eventRef = firestore.collection('billing_webhook_events').doc(eventDocId);
     let duplicate = false;
 
-    await firestore.runTransaction(async (transaction) => {
-      const existingDoc = await transaction.get(eventRef);
-      if (existingDoc.exists) {
-        const existingData = existingDoc.data() || {};
-        const status = String(existingData.processingStatus ?? '')
-          .trim()
-          .toLowerCase();
-        if (status === 'success') {
-          duplicate = true;
+    const payloadPreview = (() => {
+      try {
+        const serialized = JSON.stringify(eventPayload ?? {});
+        return serialized.length > 12000
+          ? `${serialized.slice(0, 12000)}...[truncated]`
+          : serialized;
+      } catch (_) {
+        return '';
+      }
+    })();
+
+    try {
+      await firestore.runTransaction(async (transaction) => {
+        const existingDoc = await transaction.get(eventRef);
+        if (existingDoc.exists) {
+          const existingData = existingDoc.data() || {};
+          const status = String(existingData.processingStatus ?? '')
+            .trim()
+            .toLowerCase();
+          if (status === 'success') {
+            duplicate = true;
+            return;
+          }
+
+          const retryCount = Number(existingData.retryCount ?? 0);
+          transaction.set(
+            eventRef,
+            {
+              provider: BILLING_PROVIDER_ASAAS,
+              eventId: eventDocId,
+              type: eventType,
+              receivedAt: new Date().toISOString(),
+              processingStatus: 'processing',
+              retryCount: Number.isFinite(retryCount) ? retryCount + 1 : 1,
+              webhookEnvironment: matchedEnvironment,
+              payloadPreview,
+            },
+            { merge: true },
+          );
           return;
         }
 
-        const retryCount = Number(existingData.retryCount ?? 0);
-        transaction.set(
-          eventRef,
-          {
-            provider: BILLING_PROVIDER_ASAAS,
-            eventId: eventDocId,
-            type: eventType,
-            receivedAt: new Date().toISOString(),
-            processingStatus: 'processing',
-            retryCount: Number.isFinite(retryCount) ? retryCount + 1 : 1,
-            webhookEnvironment: matchedEnvironment,
-            payload: eventPayload,
-          },
-          { merge: true },
-        );
-        return;
-      }
-
-      transaction.set(eventRef, {
-        provider: BILLING_PROVIDER_ASAAS,
-        eventId: eventDocId,
-        type: eventType,
-        receivedAt: new Date().toISOString(),
-        processingStatus: 'processing',
-        retryCount: 0,
-        webhookEnvironment: matchedEnvironment,
-        payload: eventPayload,
+        transaction.set(eventRef, {
+          provider: BILLING_PROVIDER_ASAAS,
+          eventId: eventDocId,
+          type: eventType,
+          receivedAt: new Date().toISOString(),
+          processingStatus: 'processing',
+          retryCount: 0,
+          webhookEnvironment: matchedEnvironment,
+          payloadPreview,
+        });
       });
-    });
+    } catch (error) {
+      console.error('asaas webhook dedup persistence failed', {
+        eventId: eventDocId,
+        eventType,
+        webhookEnvironment: matchedEnvironment,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
 
     if (duplicate) {
       response.status(200).json({
@@ -1091,15 +1124,24 @@ exports.handleAsaasWebhook = onRequest(
         },
       });
 
-      await eventRef.set(
-        {
-          tenantId: processing.tenantId,
-          processedAt: new Date().toISOString(),
-          processingStatus: 'success',
-          errorMessage: '',
-        },
-        { merge: true },
-      );
+      try {
+        await eventRef.set(
+          {
+            tenantId: processing.tenantId,
+            processedAt: new Date().toISOString(),
+            processingStatus: 'success',
+            errorMessage: '',
+          },
+          { merge: true },
+        );
+      } catch (error) {
+        console.error('asaas webhook success persistence failed', {
+          eventId: eventDocId,
+          eventType,
+          webhookEnvironment: matchedEnvironment,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
 
       response.status(200).json({
         received: true,
@@ -1113,14 +1155,25 @@ exports.handleAsaasWebhook = onRequest(
         webhookEnvironment: matchedEnvironment,
       });
     } catch (error) {
-      await eventRef.set(
-        {
-          processedAt: new Date().toISOString(),
-          processingStatus: 'error',
-          errorMessage: error instanceof Error ? error.message : String(error),
-        },
-        { merge: true },
-      );
+      try {
+        await eventRef.set(
+          {
+            processedAt: new Date().toISOString(),
+            processingStatus: 'error',
+            errorMessage: error instanceof Error ? error.message : String(error),
+          },
+          { merge: true },
+        );
+      } catch (persistError) {
+        console.error('asaas webhook error persistence failed', {
+          eventId: eventDocId,
+          eventType,
+          webhookEnvironment: matchedEnvironment,
+          error: persistError instanceof Error
+            ? persistError.message
+            : String(persistError),
+        });
+      }
 
       response.status(500).json({
         error: 'webhook_processing_failed',
@@ -1288,6 +1341,11 @@ exports.manageTenantBillingState = onRequest(
     const tenantId = String(request.body?.tenantId ?? '').trim();
     const action = String(request.body?.action ?? '').trim().toLowerCase();
     const reason = String(request.body?.reason ?? '').trim().slice(0, 240);
+    const manualSeatAdjustment = {
+      manualIncludedSeats: request.body?.manualIncludedSeats,
+      manualAddonSeats: request.body?.manualAddonSeats,
+      manualOverrideDays: request.body?.manualOverrideDays,
+    };
 
     if (!tenantId) {
       response.status(400).json({
@@ -1303,12 +1361,21 @@ exports.manageTenantBillingState = onRequest(
       'normalize_billing',
       'suspend_billing',
       'clear_plan_link',
+      'adjust_seats_manual',
     ]);
     if (!supportedActions.has(action)) {
       response.status(400).json({
         error: 'invalid_action',
         message:
-          'Acao invalida. Use grant_7_days, grant_30_days, normalize_billing, suspend_billing ou clear_plan_link.',
+          'Acao invalida. Use grant_7_days, grant_30_days, normalize_billing, suspend_billing, clear_plan_link ou adjust_seats_manual.',
+      });
+      return;
+    }
+
+    if (action === 'adjust_seats_manual' && !reason) {
+      response.status(400).json({
+        error: 'invalid_payload',
+        message: 'reason e obrigatorio para ajuste manual de seats.',
       });
       return;
     }
@@ -1328,6 +1395,7 @@ exports.manageTenantBillingState = onRequest(
       tenantId,
       action,
       reason,
+      manualSeatAdjustment,
       providerHint: String(request.body?.provider ?? '').trim(),
       authContext,
       assertPlatformAdminActor,
@@ -1519,6 +1587,7 @@ exports.createBillingCheckoutSession = onRequest(
     cors: true,
     region: 'us-central1',
     timeoutSeconds: 60,
+    secrets: BILLING_RUNTIME_SECRETS,
   },
   async (request, response) => {
     if (request.method !== 'POST') {
@@ -2283,6 +2352,305 @@ function sha256Hex(value) {
   return sha256HexHelper(value, { crypto });
 }
 
+function normalizeMembershipState(rawState) {
+  return String(rawState ?? 'active').trim().toLowerCase();
+}
+
+function resolveIncludedSeatsForActivation(tenantData) {
+  const billingIncludedSeats = readNonNegativeInteger(
+    tenantData.billingSeatsIncluded,
+    0,
+  );
+  if (billingIncludedSeats > 0) {
+    return billingIncludedSeats;
+  }
+
+  const seatEnforcementIncludedSeats = readNonNegativeInteger(
+    tenantData.seatEnforcementIncludedSeats,
+    0,
+  );
+  if (seatEnforcementIncludedSeats > 0) {
+    return seatEnforcementIncludedSeats;
+  }
+
+  const seatEnforcementLimitConfigured = readNonNegativeInteger(
+    tenantData.seatEnforcementLimitConfigured,
+    0,
+  );
+  const seatEnforcementAddonSeats = readNonNegativeInteger(
+    tenantData.seatEnforcementAddonSeats,
+    0,
+  );
+  const inferredIncludedSeats =
+    seatEnforcementLimitConfigured - seatEnforcementAddonSeats;
+  if (inferredIncludedSeats > 0) {
+    return inferredIncludedSeats;
+  }
+
+  const seatAllowance = readTenantSeatAllowance(tenantData);
+  return readNonNegativeInteger(seatAllowance.includedSeats, 1);
+}
+
+function resolveAddonSeatsForActivation(tenantData) {
+  return readNonNegativeInteger(
+    tenantData.billingSeatsAddon,
+    readNonNegativeInteger(
+      tenantData.billingSeatAddons,
+      readNonNegativeInteger(tenantData.seatEnforcementAddonSeats, 0),
+    ),
+  );
+}
+
+exports.reactivateTenantMembership = onRequest(
+  {
+    cors: true,
+    region: 'us-central1',
+    timeoutSeconds: 60,
+  },
+  async (request, response) => {
+    if (request.method !== 'POST') {
+      response.status(405).json({ error: 'method_not_allowed' });
+      return;
+    }
+
+    const payload =
+      request.body && typeof request.body === 'object' ? request.body : {};
+
+    const membershipId = String(payload?.membershipId ?? '').trim();
+    const tenantIdFromPayload = String(payload?.tenantId ?? '').trim();
+    if (!membershipId) {
+      response.status(400).json({
+        error: 'invalid_payload',
+        message: 'membershipId e obrigatorio.',
+      });
+      return;
+    }
+
+    const firestore = admin.firestore();
+    const authContext = await verifyFirebaseAuthFromRequest(request);
+    if (!authContext.ok) {
+      response.status(authContext.status).json({
+        error: authContext.error,
+        message: authContext.message,
+      });
+      return;
+    }
+
+    const actorUid = String(authContext.uid ?? '').trim();
+    const actorUserDoc = await firestore.collection('usuarios').doc(actorUid).get();
+    const actorUserData = actorUserDoc.data() || {};
+    const actorPlatformRole = String(actorUserData.platformRole ?? '')
+      .trim()
+      .toLowerCase();
+    const actorIsPlatformAdmin =
+      actorPlatformRole === 'platform_admin' &&
+      actorUserData.ativoGlobal !== false &&
+      actorUserData.maintainerConsoleEnabled !== false;
+
+    const membershipRef = firestore.collection('tenant_memberships').doc(membershipId);
+    const membershipDoc = await membershipRef.get();
+    if (!membershipDoc.exists) {
+      response.status(404).json({
+        error: 'membership_not_found',
+        message: 'Membership nao encontrado.',
+      });
+      return;
+    }
+
+    const membershipData = membershipDoc.data() || {};
+    const tenantId = String(membershipData.tenantId ?? '').trim();
+    const targetUid = String(membershipData.uid ?? '').trim();
+    const targetRole = String(membershipData.role ?? '').trim().toLowerCase();
+    const targetOwnerId = String(membershipData.ownerId ?? '').trim();
+
+    if (!tenantId) {
+      response.status(400).json({
+        error: 'invalid_membership_tenant',
+        message: 'Membership sem tenantId valido.',
+      });
+      return;
+    }
+
+    if (tenantIdFromPayload && tenantIdFromPayload !== tenantId) {
+      response.status(400).json({
+        error: 'tenant_mismatch',
+        message: 'tenantId do payload nao confere com o membership informado.',
+      });
+      return;
+    }
+
+    if (targetUid === actorUid && !actorIsPlatformAdmin) {
+      response.status(403).json({
+        error: 'self_reactivation_forbidden',
+        message: 'Nao e permitido reativar o proprio membership por este fluxo.',
+      });
+      return;
+    }
+
+    let canManageTarget = actorIsPlatformAdmin;
+    let actorMembership = null;
+
+    if (!canManageTarget) {
+      actorMembership = await loadTenantMembershipByTenantAndUser({
+        firestore,
+        tenantId,
+        uid: actorUid,
+      });
+
+      if (!actorMembership) {
+        response.status(403).json({
+          error: 'actor_membership_not_found',
+          message: 'Usuario autenticado sem membership ativa no tenant.',
+        });
+        return;
+      }
+
+      const actorRole = String(actorMembership.role ?? '').trim().toLowerCase();
+      const actorState = normalizeMembershipState(actorMembership.state);
+      const actorActive = actorMembership.ativo === true && actorState === 'active';
+      if (!actorActive) {
+        response.status(403).json({
+          error: 'actor_membership_inactive',
+          message: 'Somente membership ativo pode reativar usuarios.',
+        });
+        return;
+      }
+
+      if (actorRole === 'owner') {
+        canManageTarget = targetRole !== 'owner' && targetOwnerId === actorUid;
+      } else if (actorRole === 'representante') {
+        canManageTarget =
+          targetRole === 'vendedor' &&
+          String(membershipData.representanteId ?? '').trim() === actorUid &&
+          String(membershipData.gerenteId ?? '').trim() ===
+            String(actorMembership.gerenteId ?? '').trim() &&
+          targetOwnerId === String(actorMembership.ownerId ?? '').trim();
+      }
+    }
+
+    if (!canManageTarget) {
+      response.status(403).json({
+        error: 'actor_cannot_manage_target',
+        message: 'Actor sem permissao para reativar este membership.',
+      });
+      return;
+    }
+
+    const tenantDoc = await firestore.collection('tenants').doc(tenantId).get();
+    const tenantData = tenantDoc.data() || {};
+    const activeMembershipSnapshot = await firestore
+      .collection('tenant_memberships')
+      .where('tenantId', '==', tenantId)
+      .where('ativo', '==', true)
+      .get();
+
+    const activeMemberships = activeMembershipSnapshot.docs.filter((doc) => {
+      const data = doc.data() || {};
+      return normalizeMembershipState(data.state) === 'active';
+    });
+
+    const targetAlreadyActive =
+      membershipData.ativo === true &&
+      normalizeMembershipState(membershipData.state) === 'active';
+
+    const includedSeats = resolveIncludedSeatsForActivation(tenantData);
+    const addonSeats = resolveAddonSeatsForActivation(tenantData);
+    const configuredLimit = Math.max(1, includedSeats + addonSeats);
+    const effectiveLimit = Math.max(configuredLimit, activeMemberships.length);
+    const projectedActiveMembers = targetAlreadyActive
+      ? activeMemberships.length
+      : activeMemberships.length + 1;
+
+    if (projectedActiveMembers > effectiveLimit) {
+      response.status(409).json({
+        error: 'seat_limit_reached',
+        message:
+          `Limite de usuarios ativos atingido (${activeMemberships.length}/${effectiveLimit}). ` +
+          'Adicione expansoes de seats para continuar.',
+        details: {
+          tenantId,
+          includedSeats,
+          addonSeats,
+          configuredLimit,
+          effectiveLimit,
+          activeMembers: activeMemberships.length,
+          projectedActiveMembers,
+        },
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    await membershipRef.set(
+      {
+        ativo: true,
+        state: 'active',
+        revokedByUid: null,
+        revokedReason: null,
+        revokedAt: null,
+        lastSyncedAt: nowIso,
+        updatedAt: nowIso,
+      },
+      { merge: true },
+    );
+
+    try {
+      await writeTenantMembershipAuditEvent({
+        firestore,
+        tenantId,
+        membershipId,
+        action: 'membership_reactivated',
+        actorUid,
+        details: {
+          reason: 'reactivated_via_function_fallback',
+          actorRole: actorIsPlatformAdmin
+            ? 'platform_admin'
+            : String(actorMembership?.role ?? '').trim().toLowerCase(),
+        },
+        createdAtIso: nowIso,
+      });
+    } catch (error) {
+      console.error('reactivateTenantMembership audit write failed', {
+        tenantId,
+        membershipId,
+        actorUid,
+        error,
+      });
+    }
+
+    response.status(200).json({
+      ok: true,
+      tenantId,
+      membershipId,
+      actorUid,
+      activeMembers: projectedActiveMembers,
+      effectiveLimit,
+      includedSeats,
+      addonSeats,
+      membership: {
+        membershipId,
+        tenantId,
+        uid: targetUid,
+        role: targetRole,
+        ativo: true,
+        defaultTenant: membershipData.defaultTenant === true,
+        ownerId: String(membershipData.ownerId ?? ''),
+        gerenteId: String(membershipData.gerenteId ?? ''),
+        representanteId: String(membershipData.representanteId ?? ''),
+        vendedorId: String(membershipData.vendedorId ?? ''),
+        state: 'active',
+        activeSellerChildrenCount: Number(membershipData.activeSellerChildrenCount || 0),
+        activeRepresentativeChildrenCount: Number(
+          membershipData.activeRepresentativeChildrenCount || 0,
+        ),
+        activeSubordinateCount: Number(membershipData.activeSubordinateCount || 0),
+        userName: String(membershipData.userName ?? ''),
+        userEmail: String(membershipData.userEmail ?? ''),
+      },
+    });
+  },
+);
+
 exports.manageTenantBillingSelfService = onRequest(
   {
     cors: true,
@@ -2372,6 +2740,7 @@ async function createAsaasCheckoutSession({
     resolveAsaasPlanMapping,
     buildAsaasCheckoutPayload,
     fetchAsaasApiJson,
+    createAsaasBillingQuote,
   });
 }
 

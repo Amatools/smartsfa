@@ -118,7 +118,7 @@ function buildTenantPatchFromAsaasEvent({
     patch.billingContractLinkedAt = nowIso;
   }
 
-  const asaasCheckoutId = String(checkout?.id ?? '').trim();
+  const asaasCheckoutId = String(payment?.checkoutSession ?? checkout?.id ?? '').trim();
   if (asaasCheckoutId) {
     patch.asaasCheckoutId = asaasCheckoutId;
   }

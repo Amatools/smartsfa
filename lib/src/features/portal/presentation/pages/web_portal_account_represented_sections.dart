@@ -496,8 +496,9 @@ class _BillingSectionState extends State<_BillingSection> {
 
   late final WebPortalBillingService _billingService;
   late final TextEditingController _checkoutAddonSeatsController;
-  Future<List<WebPortalAvailableBillingPlan>>? _availablePlansFuture;
+  Future<WebPortalCheckoutPlansResult>? _availablePlansFuture;
   String _selectedCheckoutPlanKey = '';
+  String _resolvedCheckoutProvider = '';
   int _checkoutAddonSeats = 0;
   bool _startingCheckout = false;
   bool _openingPortal = false;
@@ -511,9 +512,7 @@ class _BillingSectionState extends State<_BillingSection> {
     _selectedCheckoutPlanKey = _normalizeBillingPlanKey(
       _requestedBillingPlanFromUrl(),
     );
-    _availablePlansFuture = _billingService.listAvailableCheckoutPlans(
-      tenantId: widget.activeTenant.tenantId,
-    );
+    _availablePlansFuture = _loadAvailablePlans();
   }
 
   String _requestedBillingPlanFromUrl() {
@@ -548,10 +547,9 @@ class _BillingSectionState extends State<_BillingSection> {
     if (oldTenantId != newTenantId) {
       setState(() {
         _selectedCheckoutPlanKey = '';
+        _resolvedCheckoutProvider = '';
         _checkoutAddonSeats = 0;
-        _availablePlansFuture = _billingService.listAvailableCheckoutPlans(
-          tenantId: widget.activeTenant.tenantId,
-        );
+        _availablePlansFuture = _loadAvailablePlans();
       });
       _checkoutAddonSeatsController.value = const TextEditingValue(
         text: '0',
@@ -600,9 +598,12 @@ class _BillingSectionState extends State<_BillingSection> {
                 (tenantData['asaasSubscriptionId'] ?? '').toString().trim();
             final hasStripeCustomerId = stripeCustomerId.isNotEmpty;
             final hasAsaasSubscriptionId = asaasSubscriptionId.isNotEmpty;
-            final billingProvider = _resolveBillingProviderFromTenantData(
+            final tenantBillingProvider = _resolveBillingProviderFromTenantData(
               tenantData,
             );
+            final billingProvider =
+                _normalizeKnownBillingProvider(_resolvedCheckoutProvider) ??
+                tenantBillingProvider;
             final billingProviderLabel = _billingProviderDisplayLabel(
               billingProvider,
             );
@@ -820,11 +821,11 @@ class _BillingSectionState extends State<_BillingSection> {
     required Object? rawGraceUntilAt,
     required bool canManageBillingActions,
   }) {
-    return FutureBuilder<List<WebPortalAvailableBillingPlan>>(
+    return FutureBuilder<WebPortalCheckoutPlansResult>(
       future: _availablePlansFuture,
       builder: (context, plansSnapshot) {
-        final plans =
-            plansSnapshot.data ?? const <WebPortalAvailableBillingPlan>[];
+        final plans = plansSnapshot.data?.plans ??
+            const <WebPortalAvailableBillingPlan>[];
         final currentPlanKey = _normalizeBillingPlanKey(
           (tenantData['billingPlanKey'] ?? '').toString(),
         );
@@ -843,6 +844,7 @@ class _BillingSectionState extends State<_BillingSection> {
             selectedPlanKey == currentPlanKey;
         final isStripeProvider = billingProvider == 'stripe';
         final isAsaasProvider = billingProvider == 'asaas';
+        final providerSupportsSeatAddons = isStripeProvider || isAsaasProvider;
         final currentAddonSeats = _readNonNegativeInt(
           tenantData['billingSeatsAddon'],
           fallback: _readNonNegativeInt(tenantData['billingSeatAddons']),
@@ -853,7 +855,9 @@ class _BillingSectionState extends State<_BillingSection> {
           _normalizeBillingPlanKey(selectedPlan.seatAddonPlanKey).isNotEmpty;
         final selectedAddonSeats = _checkoutAddonSeats;
         final canApplySeatAddonsToCurrentPlan =
-          isStripeProvider && selectedIsCurrent && selectedPlanSupportsSeatAddon;
+          providerSupportsSeatAddons &&
+          selectedIsCurrent &&
+          selectedPlanSupportsSeatAddon;
         final canSubmitSeatAddonDelta =
           selectedAddonSeats > 0 &&
           selectedAddonSeats <= _maxSeatAddonDeltaPerOperation;
@@ -937,7 +941,7 @@ class _BillingSectionState extends State<_BillingSection> {
                           final planSupportsSeatAddon =
                               _normalizeBillingPlanKey(plan.seatAddonPlanKey).isNotEmpty;
                           final showSeatAddonCard =
-                              isStripeProvider &&
+                              providerSupportsSeatAddons &&
                               isCurrent &&
                               planSupportsSeatAddon;
                           var seatAddonUnitPriceCents = plan.seatAddonUnitPriceCents;
@@ -1128,12 +1132,39 @@ class _BillingSectionState extends State<_BillingSection> {
     );
   }
 
+  Future<WebPortalCheckoutPlansResult> _loadAvailablePlans() {
+    final request = _billingService.listAvailableCheckoutPlans(
+      tenantId: widget.activeTenant.tenantId,
+    );
+
+    request.then((result) {
+      if (!mounted) {
+        return;
+      }
+      final normalized =
+          _normalizeKnownBillingProvider(result.billingProvider) ?? '';
+      if (normalized != _resolvedCheckoutProvider) {
+        setState(() {
+          _resolvedCheckoutProvider = normalized;
+        });
+      }
+    }).catchError((_) {});
+
+    return request;
+  }
+
   void _reloadAvailablePlans() {
     setState(() {
-      _availablePlansFuture = _billingService.listAvailableCheckoutPlans(
-        tenantId: widget.activeTenant.tenantId,
-      );
+      _availablePlansFuture = _loadAvailablePlans();
     });
+  }
+
+  String? _normalizeKnownBillingProvider(String raw) {
+    final normalized = raw.trim().toLowerCase();
+    if (normalized == 'stripe' || normalized == 'asaas') {
+      return normalized;
+    }
+    return null;
   }
 
   List<WebPortalAvailableBillingPlan> _sortPlansForDisplay(
@@ -1441,6 +1472,26 @@ class _BillingSectionState extends State<_BillingSection> {
             regularCount += 1;
           } else {
             irregularCount += 1;
+          }
+        }
+
+        if (hasActiveBillingPlan) {
+          final expectedIrregularByCapacity =
+              (activeCount - configuredLimit).clamp(0, 999999);
+          if (expectedIrregularByCapacity == 0) {
+            irregularCount = 0;
+            graceCount = 0;
+            graceLabels.clear();
+            regularCount = activeCount;
+          } else {
+            irregularCount = expectedIrregularByCapacity;
+            regularCount = (activeCount - irregularCount).clamp(0, 999999);
+            if (graceCount > irregularCount) {
+              graceCount = irregularCount;
+            }
+            if (graceLabels.length > graceCount) {
+              graceLabels.removeRange(graceCount, graceLabels.length);
+            }
           }
         }
 

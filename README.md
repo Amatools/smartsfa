@@ -59,12 +59,9 @@ Exemplos de execucao:
    `flutter run -d 25282525700315 --dart-define APP_ENV=homolog --dart-define CLOUD_DELTA_REFRESH_INTERVAL_SECONDS=60`
 5. flutter run -d 25282525700315 --dart-define APP_ENV=dev
 
-Acesso ao painel admin
-
-flutter run -d chrome --web-port=5400
+Acesso ao painel admin?
 
 http://localhost:5400/?mode=web&entry=maintainer
-
 
 O login é exclusivamente via Firebase Auth (Google ou e-mail/senha cadastrados no projeto). Não há mais modos mock/local de desenvolvimento: a conta precisa existir no Firebase para liberar o app. Após o primeiro login bem-sucedido, a sessão fica persistida localmente e o app continua funcionando offline (Firestore com persistência habilitada) até que seja necessário reautenticar.
 

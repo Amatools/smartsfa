@@ -37,36 +37,33 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
       );
     }
 
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1320),
-        child: Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Gestao de Billing',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Visao consolidada por workspace, exibindo owner pagador e estado de billing do tenant.',
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  canManageUserBilling
-                      ? 'Acoes operacionais de billing por workspace com reflexo no tenant e integracao Stripe.'
-                      : 'Perfil com acesso de leitura: sem permissao para ajustes de billing.',
-                ),
-                const SizedBox(height: 12),
-                _buildBillingWorkspaceStreamSection(
-                  canManageUserBilling: canManageUserBilling,
-                ),
-              ],
-            ),
+    return SizedBox(
+      width: double.infinity,
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Gestao de Billing',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Visao consolidada por workspace, exibindo owner pagador e estado de billing do tenant.',
+              ),
+              const SizedBox(height: 6),
+              Text(
+                canManageUserBilling
+                    ? 'Acoes operacionais de billing por workspace com reflexo no tenant e integracao Stripe.'
+                    : 'Perfil com acesso de leitura: sem permissao para ajustes de billing.',
+              ),
+              const SizedBox(height: 12),
+              _buildBillingWorkspaceStreamSection(
+                canManageUserBilling: canManageUserBilling,
+              ),
+            ],
           ),
         ),
       ),
@@ -142,6 +139,18 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
                   children: [
                     _buildBillingFiltersRow(statusOptions),
                     const SizedBox(height: 10),
+                    Builder(
+                      builder: (context) {
+                        final seatTotals = _buildBillingSeatTotals(
+                          filteredRows,
+                        );
+                        return Text(
+                          'Seats efetivos: ${seatTotals.totalSeats} | Membros ativos: ${seatTotals.activeMembers} | Regulares: ${seatTotals.regularMembers} | Irregulares: ${seatTotals.irregularMembers}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 6),
                     Text(
                       'Workspaces: ${filteredRows.length} de ${rows.length} | Owners vinculados: ${rows.where((row) => row.ownerAccount != null).length}',
                       style: Theme.of(context).textTheme.bodySmall,
@@ -170,6 +179,7 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
     required List<MaintainerUserAccount> users,
   }) {
     final ownerMembershipByTenant = <String, MaintainerUserTenantMembership>{};
+    final activeMembershipCountByTenant = <String, int>{};
     for (final membership in memberships) {
       if (!membership.isActiveMembership) {
         continue;
@@ -177,6 +187,12 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
       if (membership.tenantId.isEmpty || membership.uid.isEmpty) {
         continue;
       }
+
+      activeMembershipCountByTenant.update(
+        membership.tenantId,
+        (value) => value + 1,
+        ifAbsent: () => 1,
+      );
 
       final normalizedRole = membership.role.trim().toLowerCase();
       if (normalizedRole != 'owner') {
@@ -208,6 +224,8 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
             workspace: workspace,
             ownerMembership: ownerMembership,
             ownerAccount: ownerAccount,
+            activeMembersCount:
+                activeMembershipCountByTenant[workspace.tenantId] ?? 0,
           );
         })
         .toList(growable: false);
@@ -358,7 +376,7 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 1220),
+            constraints: const BoxConstraints(minWidth: 1400),
             child: DataTable(
               headingRowHeight: 40,
               dataRowMinHeight: 48,
@@ -371,6 +389,7 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
                 DataColumn(label: Text('Owner pagador')),
                 DataColumn(label: Text('Billing')),
                 DataColumn(label: Text('Plano')),
+                DataColumn(label: Text('Seats')),
                 DataColumn(label: Text('Ciclo')),
                 DataColumn(label: Text('Stripe')),
                 DataColumn(label: Text('Atualizado')),
@@ -520,6 +539,17 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
     final planLabel = row.workspace.billingPlanKey.isEmpty
         ? '--'
         : row.workspace.billingPlanKey;
+    final includedSeats = _resolveWorkspaceIncludedSeats(row.workspace);
+    final addonSeats = _resolveWorkspaceAddonSeats(row.workspace);
+    final totalSeats = includedSeats + addonSeats;
+    final regularMembers = _resolveWorkspaceRegularMembers(
+      row,
+      totalSeats: totalSeats,
+    );
+    final irregularMembers = _resolveWorkspaceIrregularMembers(
+      row,
+      totalSeats: totalSeats,
+    );
     final cycleLabel = row.workspace.billingCycle.isEmpty
         ? '--'
         : row.workspace.billingCycle;
@@ -588,6 +618,20 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
           Text(_workspaceBillingStatusLabel(row.workspace.billingStatus)),
         ),
         DataCell(Text(planLabel)),
+        DataCell(
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('B:$includedSeats + A:$addonSeats = T:$totalSeats'),
+              Text(
+                'Ativos ${row.activeMembersCount} | Reg $regularMembers | Irr $irregularMembers',
+                style: const TextStyle(fontSize: 12, color: Color(0xFF576074)),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
         DataCell(Text(cycleLabel)),
         DataCell(Text(stripeLabel)),
         DataCell(Text(_formatDateTime(row.workspace.billingUpdatedAt))),
@@ -597,6 +641,100 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
         ),
       ],
     );
+  }
+
+  _MaintainerBillingSeatTotals _buildBillingSeatTotals(
+    List<_MaintainerBillingWorkspaceRow> rows,
+  ) {
+    var totalSeats = 0;
+    var activeMembers = 0;
+    var regularMembers = 0;
+    var irregularMembers = 0;
+
+    for (final row in rows) {
+      final includedSeats = _resolveWorkspaceIncludedSeats(row.workspace);
+      final addonSeats = _resolveWorkspaceAddonSeats(row.workspace);
+      final workspaceTotalSeats = includedSeats + addonSeats;
+      totalSeats += workspaceTotalSeats;
+      activeMembers += row.activeMembersCount;
+      regularMembers += _resolveWorkspaceRegularMembers(
+        row,
+        totalSeats: workspaceTotalSeats,
+      );
+      irregularMembers += _resolveWorkspaceIrregularMembers(
+        row,
+        totalSeats: workspaceTotalSeats,
+      );
+    }
+
+    return _MaintainerBillingSeatTotals(
+      totalSeats: totalSeats,
+      activeMembers: activeMembers,
+      regularMembers: regularMembers,
+      irregularMembers: irregularMembers,
+    );
+  }
+
+  int _resolveWorkspaceIncludedSeats(
+    MaintainerTenantBillingWorkspace workspace,
+  ) {
+    if (workspace.billingSeatsIncluded > 0) {
+      return workspace.billingSeatsIncluded;
+    }
+    if (workspace.seatEnforcementIncludedSeats > 0) {
+      return workspace.seatEnforcementIncludedSeats;
+    }
+
+    final fallbackLimit = workspace.seatEnforcementLimitConfigured;
+    final fallbackAddon = workspace.seatEnforcementAddonSeats;
+    if (fallbackLimit > 0) {
+      final inferredIncluded = fallbackLimit - fallbackAddon;
+      return inferredIncluded > 0 ? inferredIncluded : 0;
+    }
+
+    return 0;
+  }
+
+  int _resolveWorkspaceAddonSeats(MaintainerTenantBillingWorkspace workspace) {
+    if (workspace.billingSeatsAddon > 0) {
+      return workspace.billingSeatsAddon;
+    }
+    if (workspace.seatEnforcementAddonSeats > 0) {
+      return workspace.seatEnforcementAddonSeats;
+    }
+    return 0;
+  }
+
+  int _resolveWorkspaceRegularMembers(
+    _MaintainerBillingWorkspaceRow row, {
+    required int totalSeats,
+  }) {
+    if (totalSeats <= 0) {
+      final fallbackRegular = row.workspace.seatEnforcementRegularActiveCount;
+      if (fallbackRegular > 0) {
+        return fallbackRegular;
+      }
+      return 0;
+    }
+    return row.activeMembersCount <= totalSeats
+        ? row.activeMembersCount
+        : totalSeats;
+  }
+
+  int _resolveWorkspaceIrregularMembers(
+    _MaintainerBillingWorkspaceRow row, {
+    required int totalSeats,
+  }) {
+    if (totalSeats <= 0) {
+      final fallbackIrregular =
+          row.workspace.seatEnforcementIrregularActiveCount;
+      if (fallbackIrregular > 0) {
+        return fallbackIrregular;
+      }
+      return row.activeMembersCount;
+    }
+    final overflow = row.activeMembersCount - totalSeats;
+    return overflow > 0 ? overflow : 0;
   }
 
   DataCell _buildBillingActionsDataCell(
@@ -645,6 +783,14 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
             child: Text('Normalizar billing'),
           ),
           PopupMenuItem<_MaintainerBillingAction>(
+            value: _MaintainerBillingAction.adjustSeatsManual,
+            child: Text('Ajustar seats manualmente'),
+          ),
+          PopupMenuItem<_MaintainerBillingAction>(
+            value: _MaintainerBillingAction.reconcileAsaas,
+            child: Text('Reconciliar Asaas (forcar sync)'),
+          ),
+          PopupMenuItem<_MaintainerBillingAction>(
             value: _MaintainerBillingAction.suspendBilling,
             child: Text('Suspender billing (sem acesso)'),
           ),
@@ -680,6 +826,8 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
       _MaintainerBillingAction.grant7days => 'grant_7_days',
       _MaintainerBillingAction.grant30days => 'grant_30_days',
       _MaintainerBillingAction.normalizeBilling => 'normalize_billing',
+      _MaintainerBillingAction.adjustSeatsManual => 'adjust_seats_manual',
+      _MaintainerBillingAction.reconcileAsaas => 'reconcile_asaas',
       _MaintainerBillingAction.suspendBilling => 'suspend_billing',
       _MaintainerBillingAction.clearPlanLink => 'clear_plan_link',
       _MaintainerBillingAction.requestCloseWorkspace => 'close_workspace',
@@ -690,13 +838,56 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
       _MaintainerBillingAction.grant7days => 'Billing liberado por 7 dias',
       _MaintainerBillingAction.grant30days => 'Billing liberado por 30 dias',
       _MaintainerBillingAction.normalizeBilling => 'Billing normalizado',
+      _MaintainerBillingAction.adjustSeatsManual =>
+        'Ajuste manual de seats aplicado',
+      _MaintainerBillingAction.reconcileAsaas =>
+        'Billing reconciliado com Asaas',
       _MaintainerBillingAction.suspendBilling => 'Billing suspenso',
-      _MaintainerBillingAction.clearPlanLink => 'Plano removido e acesso bloqueado',
+      _MaintainerBillingAction.clearPlanLink =>
+        'Plano removido e acesso bloqueado',
       _MaintainerBillingAction.requestCloseWorkspace =>
         'Solicitacao de encerramento registrada',
       _MaintainerBillingAction.requestDeleteWorkspace =>
         'Solicitacao de exclusao definitiva registrada',
     };
+
+    if (action == _MaintainerBillingAction.reconcileAsaas) {
+      _markBillingTenantProcessing(tenantId);
+      try {
+        final payload = await _billingIntegrationService.reconcileAsaasTenant(
+          tenantId: tenantId,
+          reason: 'maintainer_console_manual_reconcile',
+        );
+        if (!mounted) {
+          return;
+        }
+
+        final currentBillingStatus =
+            (payload['currentBillingStatus'] ?? payload['billingStatus'] ?? '')
+                .toString()
+                .trim();
+        final statusLabel = _workspaceBillingStatusLabel(currentBillingStatus);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Reconciliacao Asaas executada em ${row.workspace.tenantName}. Status atual: $statusLabel.',
+            ),
+          ),
+        );
+      } catch (error) {
+        if (!mounted) {
+          return;
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Falha ao reconciliar tenant com Asaas: $error'),
+          ),
+        );
+      } finally {
+        _unmarkBillingTenantProcessing(tenantId);
+      }
+      return;
+    }
 
     if (action == _MaintainerBillingAction.requestCloseWorkspace ||
         action == _MaintainerBillingAction.requestDeleteWorkspace) {
@@ -750,14 +941,30 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
     }
 
     var actionReason = 'maintainer_console';
+    Map<String, Object?>? actionExtraPayload;
+    if (action == _MaintainerBillingAction.adjustSeatsManual) {
+      final adjustment = await _openManualSeatAdjustmentDialog(context, row);
+      if (adjustment == null) {
+        return;
+      }
+      if (!mounted) {
+        return;
+      }
+      actionReason = adjustment.reason;
+      actionExtraPayload = <String, Object?>{
+        'manualIncludedSeats': adjustment.includedSeats,
+        'manualAddonSeats': adjustment.addonSeats,
+        'manualOverrideDays': adjustment.overrideDays,
+      };
+    }
+
     if (action == _MaintainerBillingAction.clearPlanLink) {
       final expectedPhrase = 'REMOVER PLANO ${row.workspace.tenantId}';
       final reason = await _openWorkspaceLifecycleReasonDialog(
         context,
         title: 'Sem plano e sem acesso',
         expectedPhrase: expectedPhrase,
-        helperText:
-          'Essa acao remove o plano do tenant, bloqueia acesso operacional e cancela a subscription no Stripe quando existir. Digite a frase de confirmacao.',
+        helperText: 'Essa acao remove o plano do tenant, bloqueia acesso operacional e cancela a subscription no Stripe quando existir. Digite a frase de confirmacao.',
       );
       if (reason == null) {
         return;
@@ -771,6 +978,7 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
         tenantId: tenantId,
         action: actionName,
         reason: actionReason,
+        extraPayload: actionExtraPayload,
       );
       if (!mounted) {
         return;
@@ -800,6 +1008,188 @@ extension _MaintainerConsoleBillingPart on _MaintainerConsolePageState {
     } finally {
       _unmarkBillingTenantProcessing(tenantId);
     }
+  }
+
+  Future<_MaintainerManualSeatAdjustmentInput?> _openManualSeatAdjustmentDialog(
+    BuildContext context,
+    _MaintainerBillingWorkspaceRow row,
+  ) async {
+    final expectedPhrase = 'AJUSTAR SEATS ${row.workspace.tenantId}';
+    final includedController = TextEditingController(
+      text: _resolveWorkspaceIncludedSeats(row.workspace).toString(),
+    );
+    final addonController = TextEditingController(
+      text: _resolveWorkspaceAddonSeats(row.workspace).toString(),
+    );
+    final overrideDaysController = TextEditingController(text: '0');
+    final phraseController = TextEditingController();
+    final reasonController = TextEditingController();
+
+    try {
+      final result = await showDialog<_MaintainerManualSeatAdjustmentInput>(
+        context: context,
+        builder: (dialogContext) {
+          return AlertDialog(
+            title: const Text('Ajustar seats manualmente'),
+            content: SizedBox(
+              width: 520,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Workspace: ${row.workspace.tenantName} (${row.workspace.tenantId})',
+                  ),
+                  const SizedBox(height: 8),
+                  Text('Membros ativos atuais: ${row.activeMembersCount}'),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Digite exatamente a frase abaixo para confirmar:',
+                    style: Theme.of(dialogContext).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 4),
+                  SelectableText(
+                    expectedPhrase,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: phraseController,
+                    decoration: const InputDecoration(
+                      labelText: 'Frase de confirmacao',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: includedController,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: const InputDecoration(
+                      labelText: 'Seats inclusos (base)',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: addonController,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: const InputDecoration(
+                      labelText: 'Seats adicionais (addon)',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: overrideDaysController,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: const InputDecoration(
+                      labelText:
+                          'Dias de vigencia da sobreposicao (0 = sem expirar)',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: reasonController,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      labelText: 'Motivo (obrigatorio)',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final typedPhrase = phraseController.text.trim();
+                  final reason = reasonController.text.trim();
+                  final includedSeats = _parseNonNegativeInteger(
+                    includedController.text,
+                  );
+                  final addonSeats = _parseNonNegativeInteger(
+                    addonController.text,
+                  );
+                  final overrideDays = _parseNonNegativeInteger(
+                    overrideDaysController.text,
+                  );
+
+                  if (typedPhrase != expectedPhrase) {
+                    ScaffoldMessenger.of(dialogContext).showSnackBar(
+                      const SnackBar(
+                        content: Text('Frase de confirmacao invalida.'),
+                      ),
+                    );
+                    return;
+                  }
+                  if (includedSeats == null || addonSeats == null) {
+                    ScaffoldMessenger.of(dialogContext).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Seats inclusos e adicionais devem ser inteiros maiores ou iguais a zero.',
+                        ),
+                      ),
+                    );
+                    return;
+                  }
+                  if (overrideDays == null || overrideDays > 365) {
+                    ScaffoldMessenger.of(dialogContext).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Dias de vigencia deve estar entre 0 e 365.',
+                        ),
+                      ),
+                    );
+                    return;
+                  }
+                  if (reason.isEmpty) {
+                    ScaffoldMessenger.of(dialogContext).showSnackBar(
+                      const SnackBar(
+                        content: Text('Informe o motivo da solicitacao.'),
+                      ),
+                    );
+                    return;
+                  }
+
+                  Navigator.of(dialogContext).pop(
+                    _MaintainerManualSeatAdjustmentInput(
+                      includedSeats: includedSeats,
+                      addonSeats: addonSeats,
+                      overrideDays: overrideDays,
+                      reason: reason,
+                    ),
+                  );
+                },
+                child: const Text('Confirmar ajuste'),
+              ),
+            ],
+          );
+        },
+      );
+
+      return result;
+    } finally {
+      includedController.dispose();
+      addonController.dispose();
+      overrideDaysController.dispose();
+      phraseController.dispose();
+      reasonController.dispose();
+    }
+  }
+
+  int? _parseNonNegativeInteger(String rawValue) {
+    final normalized = rawValue.trim();
+    if (normalized.isEmpty) {
+      return null;
+    }
+    final parsed = int.tryParse(normalized);
+    if (parsed == null || parsed < 0) {
+      return null;
+    }
+    return parsed;
   }
 
   Future<String?> _openWorkspaceLifecycleReasonDialog(

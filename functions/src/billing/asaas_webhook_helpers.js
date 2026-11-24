@@ -65,7 +65,12 @@ function normalizeAsaasDateToIso(rawValue) {
   }
 
   if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
-    return new Date(`${text}T00:00:00.000Z`).toISOString();
+    const isoCandidate = new Date(`${text}T00:00:00.000Z`);
+    const isoTime = isoCandidate.getTime();
+    if (!Number.isFinite(isoTime)) {
+      return '';
+    }
+    return isoCandidate.toISOString();
   }
 
   const normalizedText = text.includes(' ') ? text.replace(' ', 'T') : text;
@@ -115,6 +120,20 @@ function extractAsaasReferenceInfo(rawValue) {
       billingPlanKey = normalizeBillingPlanKey(
         params.get('billingPlanKey') || params.get('plan') || params.get('billing_plan_key') || '',
       );
+    }
+  }
+
+  // Legacy format kept for backward compatibility:
+  // smartsfa:<tenantId>:<billingPlanKey>:<timestamp>
+  if (!tenantId || !billingPlanKey) {
+    const legacyMatch = /^smartsfa:([^:]+):([^:]+)(?::\d+)?$/i.exec(text);
+    if (legacyMatch) {
+      if (!tenantId) {
+        tenantId = String(legacyMatch[1] ?? '').trim();
+      }
+      if (!billingPlanKey) {
+        billingPlanKey = normalizeBillingPlanKey(legacyMatch[2] ?? '');
+      }
     }
   }
 

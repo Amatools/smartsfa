@@ -304,6 +304,16 @@ test('webhook tenant resolution: asaas references and fallbacks', async () => {
     },
   });
   assert.equal(byInvoicePayment, 'tenant_ref');
+
+  const byCheckoutSession = await webhookTenantResolution.resolveTenantIdFromAsaasReferences({
+    firestore,
+    eventPayload: {
+      payment: {
+        checkoutSession: 'chk_a1',
+      },
+    },
+  });
+  assert.equal(byCheckoutSession, 'tenant_ref');
 });
 
 test('webhook tenant resolution returns empty when no match exists', async () => {

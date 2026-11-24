@@ -553,6 +553,8 @@ class MaintainerBillingIntegrationService {
       'https://us-central1-smart-sfa.cloudfunctions.net/createStripeCatalogPlan';
   static const String _defaultManageTenantBillingStateUrl =
       'https://us-central1-smart-sfa.cloudfunctions.net/manageTenantBillingState';
+  static const String _defaultReconcileAsaasTenantUrl =
+      'https://us-central1-smart-sfa.cloudfunctions.net/reconcileAsaasTenant';
   static const String _functionsBaseUrlOverride = String.fromEnvironment(
     'STRIPE_BILLING_FUNCTIONS_BASE_URL',
     defaultValue: '',
@@ -571,6 +573,10 @@ class MaintainerBillingIntegrationService {
         'STRIPE_MANAGE_TENANT_BILLING_URL',
         defaultValue: '',
       );
+  static const String _reconcileAsaasTenantUrlOverride = String.fromEnvironment(
+    'STRIPE_RECONCILE_ASAAS_TENANT_URL',
+    defaultValue: '',
+  );
 
   static String get listStripeCatalogUrl => _resolveUrl(
     explicitOverride: _listStripeCatalogUrlOverride,
@@ -588,6 +594,12 @@ class MaintainerBillingIntegrationService {
     explicitOverride: _manageTenantBillingStateUrlOverride,
     functionName: 'manageTenantBillingState',
     defaultUrl: _defaultManageTenantBillingStateUrl,
+  );
+
+  static String get reconcileAsaasTenantUrl => _resolveUrl(
+    explicitOverride: _reconcileAsaasTenantUrlOverride,
+    functionName: 'reconcileAsaasTenant',
+    defaultUrl: _defaultReconcileAsaasTenantUrl,
   );
 
   DocumentReference<Map<String, dynamic>> get _stripeConfigRef =>
@@ -1109,6 +1121,7 @@ class MaintainerBillingIntegrationService {
     required String tenantId,
     required String action,
     String reason = '',
+    Map<String, Object?>? extraPayload,
   }) async {
     final normalizedTenantId = tenantId.trim();
     final normalizedAction = action.trim();
@@ -1121,6 +1134,15 @@ class MaintainerBillingIntegrationService {
 
     final idToken = await _requireIdToken();
 
+    final requestBody = <String, Object?>{
+      'tenantId': normalizedTenantId,
+      'action': normalizedAction,
+      'reason': reason.trim(),
+    };
+    if (extraPayload != null && extraPayload.isNotEmpty) {
+      requestBody.addAll(extraPayload);
+    }
+
     final response = await _httpClient
         .post(
           Uri.parse(manageTenantBillingStateUrl),
@@ -1129,9 +1151,45 @@ class MaintainerBillingIntegrationService {
             'Content-Type': 'application/json',
             'Authorization': 'Bearer $idToken',
           },
+          body: jsonEncode(requestBody),
+        )
+        .timeout(const Duration(seconds: 60));
+
+    final payload = _decodeMap(response.body);
+    if (response.statusCode != 200) {
+      throw StateError(
+        _readErrorMessage(
+          payload,
+          fallback:
+              'Falha ao executar acao de billing no tenant (HTTP ${response.statusCode}).',
+        ),
+      );
+    }
+
+    return payload;
+  }
+
+  Future<Map<String, dynamic>> reconcileAsaasTenant({
+    required String tenantId,
+    String reason = '',
+  }) async {
+    final normalizedTenantId = tenantId.trim();
+    if (normalizedTenantId.isEmpty) {
+      throw StateError('tenantId e obrigatorio.');
+    }
+
+    final idToken = await _requireIdToken();
+
+    final response = await _httpClient
+        .post(
+          Uri.parse(reconcileAsaasTenantUrl),
+          headers: <String, String>{
+            'Accept': 'application/json',
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $idToken',
+          },
           body: jsonEncode(<String, Object?>{
             'tenantId': normalizedTenantId,
-            'action': normalizedAction,
             'reason': reason.trim(),
           }),
         )
@@ -1143,7 +1201,7 @@ class MaintainerBillingIntegrationService {
         _readErrorMessage(
           payload,
           fallback:
-              'Falha ao executar acao de billing no tenant (HTTP ${response.statusCode}).',
+              'Falha ao reconciliar tenant com Asaas (HTTP ${response.statusCode}).',
         ),
       );
     }

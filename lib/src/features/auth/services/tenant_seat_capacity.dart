@@ -17,6 +17,9 @@ class TenantSeatCapacitySnapshot {
     final billingPlanKey = _normalize(tenantData['billingPlanKey']);
     final planTier = _normalize(tenantData['planTier']);
 
+    final inferredIncludedSeats = _inferIncludedSeatsFromSeatEnforcement(
+      tenantData,
+    );
     final includedSeats =
         includedSeatsOverride != null && includedSeatsOverride > 0
         ? includedSeatsOverride
@@ -28,12 +31,30 @@ class TenantSeatCapacitySnapshot {
               planTier: planTier,
             ),
           );
+    final resolvedIncludedSeats = includedSeats > 0
+        ? includedSeats
+        : _intFromValue(
+            tenantData['seatEnforcementIncludedSeats'],
+            fallback:
+                inferredIncludedSeats ??
+                _defaultIncludedSeats(
+                  workspaceType: workspaceType,
+                  billingPlanKey: billingPlanKey,
+                  planTier: planTier,
+                ),
+          );
     final addonSeats = _intFromValue(
       tenantData['billingSeatsAddon'],
-      fallback: _intFromValue(tenantData['billingSeatAddons']),
+      fallback: _intFromValue(
+        tenantData['billingSeatAddons'],
+        fallback: _intFromValue(tenantData['seatEnforcementAddonSeats']),
+      ),
     );
 
-    final configuredLimit = (includedSeats + addonSeats).clamp(1, 99999);
+    final configuredLimit = (resolvedIncludedSeats + addonSeats).clamp(
+      1,
+      99999,
+    );
     final normalizedActiveMembers = activeMembers < 0 ? 0 : activeMembers;
     final autoAdjustedToCurrentUsage =
         normalizedActiveMembers > configuredLimit;
@@ -42,7 +63,7 @@ class TenantSeatCapacitySnapshot {
         : configuredLimit;
 
     return TenantSeatCapacitySnapshot(
-      includedSeats: includedSeats,
+      includedSeats: resolvedIncludedSeats,
       addonSeats: addonSeats,
       configuredLimit: configuredLimit,
       effectiveLimit: effectiveLimit,
@@ -64,6 +85,23 @@ class TenantSeatCapacitySnapshot {
   }
 
   bool get hasAvailableSeats => remainingSeats > 0;
+}
+
+int? _inferIncludedSeatsFromSeatEnforcement(Map<String, dynamic> tenantData) {
+  final configuredLimit = _intFromValue(
+    tenantData['seatEnforcementLimitConfigured'],
+  );
+  if (configuredLimit <= 0) {
+    return null;
+  }
+
+  final addonSeats = _intFromValue(tenantData['seatEnforcementAddonSeats']);
+  final inferred = configuredLimit - addonSeats;
+  if (inferred > 0) {
+    return inferred;
+  }
+
+  return null;
 }
 
 int _defaultIncludedSeats({

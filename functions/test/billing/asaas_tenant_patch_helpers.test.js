@@ -54,6 +54,7 @@ test('buildTenantPatchFromAsaasEvent builds normalized tenant patch', () => {
         id: 'pay_1',
         customer: 'cus_asaas',
         subscription: 'sub_asaas',
+        checkoutSession: 'chk_asaas_payment',
         billingType: 'CREDIT_CARD',
         externalReference: 'tenantId=tenant_1&billingPlanKey=enterprise',
         dueDate: '2026-02-10',
@@ -82,6 +83,7 @@ test('buildTenantPatchFromAsaasEvent builds normalized tenant patch', () => {
   assert.equal(patch.asaasWebhookEnvironment, 'sandbox');
   assert.equal(patch.asaasCustomerId, 'cus_asaas');
   assert.equal(patch.asaasSubscriptionId, 'sub_asaas');
+  assert.equal(patch.asaasCheckoutId, 'chk_asaas_payment');
   assert.equal(patch.asaasPaymentId, 'pay_1');
   assert.equal(patch.asaasBillingType, 'CREDIT_CARD');
   assert.equal(patch.asaasInvoiceNumber, 'NF-123');

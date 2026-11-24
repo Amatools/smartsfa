@@ -1,4 +1,4 @@
-﻿import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
@@ -41,7 +41,8 @@ class _TenantAdminPageState extends State<TenantAdminPage> {
   int _pageSize = 10;
   Map<String, bool>? _policy;
   bool _savingPolicy = false;
-  _TenantAdminSettingsTab _selectedSettingsTab = _TenantAdminSettingsTab.members;
+  _TenantAdminSettingsTab _selectedSettingsTab =
+      _TenantAdminSettingsTab.members;
 
   TenantMembershipService get _membershipService =>
       widget.membershipService ??
@@ -246,6 +247,11 @@ class _TenantAdminPageState extends State<TenantAdminPage> {
       _showMessage('Sessão expirada. Faça login novamente.');
       return;
     }
+    final traceId = DateTime.now().toUtc().microsecondsSinceEpoch.toString();
+    debugPrint(
+      '[tenant-admin][$traceId] reactivate start '
+      'membershipId=${membership.membershipId} actorUid=$actorUid',
+    );
 
     setState(() {
       _processingMembershipId = membership.membershipId;
@@ -257,12 +263,14 @@ class _TenantAdminPageState extends State<TenantAdminPage> {
         actorUid: actorUid,
       );
       _showMessage('Membership reativado com sucesso.');
-    } catch (error) {
-      _showMessage(
-        error is StateError
-            ? error.message.toString()
-            : 'Não foi possível reativar o membership.',
+    } catch (error, stackTrace) {
+      debugPrint(
+        '[tenant-admin][$traceId] reactivate failed '
+        'membershipId=${membership.membershipId} actorUid=$actorUid '
+        'errorType=${error.runtimeType} error=$error\n$stackTrace',
       );
+      final message = _buildReactivationErrorMessage(error);
+      _showMessage('$message [trace:$traceId]');
     } finally {
       if (mounted) {
         setState(() {
@@ -308,6 +316,27 @@ class _TenantAdminPageState extends State<TenantAdminPage> {
   void _showMessage(String message) {
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  String _buildReactivationErrorMessage(Object error) {
+    if (error is StateError) {
+      return error.message.toString();
+    }
+
+    if (error is FirebaseException) {
+      final detail = (error.message ?? '').trim();
+      if (detail.isNotEmpty) {
+        return 'Falha ao reativar (${error.code}): $detail';
+      }
+
+      if (error.code.trim().toLowerCase() == 'permission-denied') {
+        return 'Falha ao reativar (permission-denied): regra do Firestore negou esta operacao para o perfil atual.';
+      }
+
+      return 'Falha ao reativar (${error.code}).';
+    }
+
+    return 'Não foi possível reativar o membership (${error.runtimeType}).';
   }
 
   List<String> _availableRoleTargets(TenantMembership membership) {
@@ -544,9 +573,8 @@ class _TenantAdminPageState extends State<TenantAdminPage> {
                 onPressed: () {
                   Navigator.of(context).push(
                     MaterialPageRoute<void>(
-                      builder: (_) => TenantInvitationsPage(
-                        identity: widget.identity,
-                      ),
+                      builder: (_) =>
+                          TenantInvitationsPage(identity: widget.identity),
                     ),
                   );
                 },
@@ -586,8 +614,7 @@ class _TenantAdminPageState extends State<TenantAdminPage> {
               if (isPermissionDenied) {
                 return const AppInfoCard(
                   title: 'Sem permissao para memberships',
-                  subtitle:
-                      'Seu perfil atual nao possui acesso para listar memberships deste tenant.',
+                  subtitle: 'Seu perfil atual nao possui acesso para listar memberships deste tenant.',
                 );
               }
 
@@ -605,7 +632,9 @@ class _TenantAdminPageState extends State<TenantAdminPage> {
             }
 
             final memberships = snapshot.data ?? const <TenantMembership>[];
-            final activeMembers = memberships.where((item) => item.isActive).length;
+            final activeMembers = memberships
+                .where((item) => item.isActive)
+                .length;
             final capacity = TenantSeatCapacitySnapshot.fromTenantData(
               tenantData: tenantData,
               activeMembers: activeMembers,
@@ -666,8 +695,7 @@ class _TenantAdminPageState extends State<TenantAdminPage> {
               sectionChildren.add(
                 const AppInfoCard(
                   title: 'Sem resultados para o filtro atual',
-                  subtitle:
-                      'Ajuste busca, papel ou status para visualizar os memberships.',
+                  subtitle: 'Ajuste busca, papel ou status para visualizar os memberships.',
                 ),
               );
 
@@ -951,7 +979,8 @@ class _HierarchyMembershipList extends StatefulWidget {
   onChangeRole;
 
   @override
-  State<_HierarchyMembershipList> createState() => _HierarchyMembershipListState();
+  State<_HierarchyMembershipList> createState() =>
+      _HierarchyMembershipListState();
 }
 
 class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
@@ -987,14 +1016,18 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
         .toList(growable: false);
     final nodes = <_HierarchyNode>[];
 
-    final owners = active
-        .where((membership) => membership.role.trim().toLowerCase() == 'owner')
-        .toList(growable: false)
-      ..sort(
-        (a, b) => _displayName(a).toLowerCase().compareTo(
-          _displayName(b).toLowerCase(),
-        ),
-      );
+    final owners =
+        active
+            .where(
+              (membership) => membership.role.trim().toLowerCase() == 'owner',
+            )
+            .toList(growable: false)
+          ..sort(
+            (a, b) =>
+                _displayName(a)
+                    .toLowerCase()
+                    .compareTo(_displayName(b).toLowerCase()),
+          );
 
     for (final owner in owners) {
       final ownerNodeKey = owner.membershipId;
@@ -1007,19 +1040,21 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
         ),
       );
 
-      final managers = active
-          .where(
-            (membership) =>
-                membership.role.trim().toLowerCase() == 'gerente' &&
-                membership.ownerId == owner.uid &&
-                membership.uid != owner.uid,
-          )
-          .toList(growable: false)
-        ..sort(
-          (a, b) => _displayName(a).toLowerCase().compareTo(
-            _displayName(b).toLowerCase(),
-          ),
-        );
+      final managers =
+          active
+              .where(
+                (membership) =>
+                    membership.role.trim().toLowerCase() == 'gerente' &&
+                    membership.ownerId == owner.uid &&
+                    membership.uid != owner.uid,
+              )
+              .toList(growable: false)
+            ..sort(
+              (a, b) =>
+                  _displayName(a)
+                      .toLowerCase()
+                      .compareTo(_displayName(b).toLowerCase()),
+            );
 
       if (managers.isNotEmpty) {
         for (final manager in managers) {
@@ -1033,20 +1068,23 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
             ),
           );
 
-          final reps = active
-              .where(
-                (membership) =>
-                    membership.role.trim().toLowerCase() == 'representante' &&
-                    membership.ownerId == owner.uid &&
-                    membership.uid != owner.uid &&
-                    membership.gerenteId == manager.uid,
-              )
-              .toList(growable: false)
-            ..sort(
-              (a, b) => _displayName(a).toLowerCase().compareTo(
-                _displayName(b).toLowerCase(),
-              ),
-            );
+          final reps =
+              active
+                  .where(
+                    (membership) =>
+                        membership.role.trim().toLowerCase() ==
+                            'representante' &&
+                        membership.ownerId == owner.uid &&
+                        membership.uid != owner.uid &&
+                        membership.gerenteId == manager.uid,
+                  )
+                  .toList(growable: false)
+                ..sort(
+                  (a, b) =>
+                      _displayName(a)
+                          .toLowerCase()
+                          .compareTo(_displayName(b).toLowerCase()),
+                );
 
           for (final rep in reps) {
             final repNodeKey = rep.membershipId;
@@ -1059,20 +1097,22 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
               ),
             );
 
-            final sellers = active
-                .where(
-                  (membership) =>
-                      membership.role.trim().toLowerCase() == 'vendedor' &&
-                      membership.ownerId == owner.uid &&
-                      membership.uid != owner.uid &&
-                      membership.representanteId == rep.uid,
-                )
-                .toList(growable: false)
-              ..sort(
-                (a, b) => _displayName(a).toLowerCase().compareTo(
-                  _displayName(b).toLowerCase(),
-                ),
-              );
+            final sellers =
+                active
+                    .where(
+                      (membership) =>
+                          membership.role.trim().toLowerCase() == 'vendedor' &&
+                          membership.ownerId == owner.uid &&
+                          membership.uid != owner.uid &&
+                          membership.representanteId == rep.uid,
+                    )
+                    .toList(growable: false)
+                  ..sort(
+                    (a, b) =>
+                        _displayName(a)
+                            .toLowerCase()
+                            .compareTo(_displayName(b).toLowerCase()),
+                  );
 
             for (final seller in sellers) {
               nodes.add(
@@ -1088,20 +1128,22 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
         }
       }
 
-      final ownerReps = active
-          .where(
-            (membership) =>
-                membership.role.trim().toLowerCase() == 'representante' &&
-                membership.ownerId == owner.uid &&
-                membership.uid != owner.uid &&
-                membership.gerenteId == owner.uid,
-          )
-          .toList(growable: false)
-        ..sort(
-          (a, b) => _displayName(a).toLowerCase().compareTo(
-            _displayName(b).toLowerCase(),
-          ),
-        );
+      final ownerReps =
+          active
+              .where(
+                (membership) =>
+                    membership.role.trim().toLowerCase() == 'representante' &&
+                    membership.ownerId == owner.uid &&
+                    membership.uid != owner.uid &&
+                    membership.gerenteId == owner.uid,
+              )
+              .toList(growable: false)
+            ..sort(
+              (a, b) =>
+                  _displayName(a)
+                      .toLowerCase()
+                      .compareTo(_displayName(b).toLowerCase()),
+            );
 
       for (final rep in ownerReps) {
         final repNodeKey = rep.membershipId;
@@ -1114,20 +1156,22 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
           ),
         );
 
-        final sellers = active
-            .where(
-              (membership) =>
-                  membership.role.trim().toLowerCase() == 'vendedor' &&
-                  membership.ownerId == owner.uid &&
-                  membership.uid != owner.uid &&
-                  membership.representanteId == rep.uid,
-            )
-            .toList(growable: false)
-          ..sort(
-            (a, b) => _displayName(a).toLowerCase().compareTo(
-              _displayName(b).toLowerCase(),
-            ),
-          );
+        final sellers =
+            active
+                .where(
+                  (membership) =>
+                      membership.role.trim().toLowerCase() == 'vendedor' &&
+                      membership.ownerId == owner.uid &&
+                      membership.uid != owner.uid &&
+                      membership.representanteId == rep.uid,
+                )
+                .toList(growable: false)
+              ..sort(
+                (a, b) =>
+                    _displayName(a)
+                        .toLowerCase()
+                        .compareTo(_displayName(b).toLowerCase()),
+              );
 
         for (final seller in sellers) {
           nodes.add(
@@ -1143,14 +1187,16 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
     }
 
     final covered = nodes.map((node) => node.membership.uid).toSet();
-    final orphans = active
-        .where((membership) => !covered.contains(membership.uid))
-        .toList(growable: false)
-      ..sort(
-        (a, b) => _displayName(a).toLowerCase().compareTo(
-          _displayName(b).toLowerCase(),
-        ),
-      );
+    final orphans =
+        active
+            .where((membership) => !covered.contains(membership.uid))
+            .toList(growable: false)
+          ..sort(
+            (a, b) =>
+                _displayName(a)
+                    .toLowerCase()
+                    .compareTo(_displayName(b).toLowerCase()),
+          );
 
     for (final orphan in orphans) {
       nodes.add(
@@ -1164,14 +1210,16 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
       );
     }
 
-    final inactive = widget.memberships
-        .where((item) => !item.isActive)
-        .toList(growable: false)
-      ..sort(
-        (a, b) => _displayName(a).toLowerCase().compareTo(
-          _displayName(b).toLowerCase(),
-        ),
-      );
+    final inactive =
+        widget.memberships
+            .where((item) => !item.isActive)
+            .toList(growable: false)
+          ..sort(
+            (a, b) =>
+                _displayName(a)
+                    .toLowerCase()
+                    .compareTo(_displayName(b).toLowerCase()),
+          );
 
     for (final item in inactive) {
       nodes.add(
@@ -1247,7 +1295,9 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
 
     final visibleNodes = nodes.where(_isVisible).toList(growable: false);
 
-    final activeCount = widget.memberships.where((item) => item.isActive).length;
+    final activeCount = widget.memberships
+        .where((item) => item.isActive)
+        .length;
     final inactiveCount = widget.memberships.length - activeCount;
 
     return Card(
@@ -1335,8 +1385,9 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
                 final membership = node.membership;
                 final processing =
                     widget.processingMembershipId == membership.membershipId;
-                final availableRoles =
-                    widget.availableRoleTargetsBuilder(membership);
+                final availableRoles = widget.availableRoleTargetsBuilder(
+                  membership,
+                );
                 final canChangeRole =
                     !processing &&
                     availableRoles.isNotEmpty &&
@@ -1393,7 +1444,9 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
                                       onTap: () {
                                         setState(() {
                                           if (expanded) {
-                                            _expandedNodeKeys.remove(node.nodeKey);
+                                            _expandedNodeKeys.remove(
+                                              node.nodeKey,
+                                            );
                                           } else {
                                             _expandedNodeKeys.add(node.nodeKey);
                                           }
@@ -1411,7 +1464,9 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
                                   Expanded(
                                     child: Text(
                                       '$displayName (${membership.uid})$orphanLabel$inactiveLabel',
-                                      style: Theme.of(context).textTheme.bodyMedium,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium,
                                     ),
                                   ),
                                 ],
@@ -1421,7 +1476,9 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
                                   padding: EdgeInsets.only(left: indent + 18),
                                   child: Text(
                                     userEmail,
-                                    style: Theme.of(context).textTheme.bodySmall,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
                                   ),
                                 ),
                             ],
@@ -1463,7 +1520,9 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
                             runSpacing: 8,
                             children: [
                               OutlinedButton.icon(
-                                key: Key('deactivate_${membership.membershipId}'),
+                                key: Key(
+                                  'deactivate_${membership.membershipId}',
+                                ),
                                 onPressed: processing || !canDeactivate
                                     ? null
                                     : () => widget.onDeactivate(membership),
@@ -1483,7 +1542,9 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
                                 ),
                               ),
                               FilledButton.tonalIcon(
-                                key: Key('reactivate_${membership.membershipId}'),
+                                key: Key(
+                                  'reactivate_${membership.membershipId}',
+                                ),
                                 onPressed: processing || !canReactivate
                                     ? null
                                     : () => widget.onReactivate(membership),
@@ -1509,7 +1570,9 @@ class _HierarchyMembershipListState extends State<_HierarchyMembershipList> {
                                     .toList(),
                                 child: AbsorbPointer(
                                   child: OutlinedButton.icon(
-                                    key: Key('change_role_${membership.membershipId}'),
+                                    key: Key(
+                                      'change_role_${membership.membershipId}',
+                                    ),
                                     onPressed: canChangeRole ? () {} : null,
                                     icon: const Icon(
                                       Icons.manage_accounts_outlined,

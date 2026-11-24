@@ -1,4 +1,9 @@
+import 'dart:developer' as developer;
+import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:http/http.dart' as http;
 
 import '../../../core/models/tenant_entry_decision.dart';
 import '../../../core/models/tenant_membership.dart';
@@ -22,6 +27,20 @@ class TenantMembershipService {
     _repWorkspace,
     _brandOwnerWorkspace,
   };
+  static const String _defaultReactivationFunctionUrl =
+      'https://us-central1-smart-sfa.cloudfunctions.net/reactivateTenantMembership';
+  static const String _reactivationFunctionUrlOverride = String.fromEnvironment(
+    'TENANT_MEMBERSHIP_REACTIVATE_URL',
+    defaultValue: '',
+  );
+
+  String get _reactivationFunctionUrl {
+    final explicit = _reactivationFunctionUrlOverride.trim();
+    if (explicit.isNotEmpty) {
+      return explicit;
+    }
+    return _defaultReactivationFunctionUrl;
+  }
 
   String _resolveWorkspaceType(
     Map<String, dynamic> tenantData, {
@@ -308,7 +327,8 @@ class TenantMembershipService {
     if (projectedActiveMembers > currentCapacity.effectiveLimit) {
       throw StateError(
         'Limite de usuarios ativos atingido (${currentCapacity.activeMembers}/${currentCapacity.effectiveLimit}). '
-        'Adicione expansoes de seats para continuar.',
+        'Adicione expansoes de seats para continuar. '
+        '[tenantId=$normalizedTenantId included=${currentCapacity.includedSeats} addon=${currentCapacity.addonSeats} projected=$projectedActiveMembers]',
       );
     }
   }
@@ -320,7 +340,7 @@ class TenantMembershipService {
       tenantData['billingSeatsIncluded'],
     );
     if (explicitSeats != null) {
-      return null;
+      return explicitSeats;
     }
 
     final seatEnforcementIncludedSeats = _tryReadPositiveInt(
@@ -912,44 +932,272 @@ class TenantMembershipService {
     String? reactivatedByUid,
     String? reason,
   }) async {
-    final currentMembership = await loadById(membershipId);
-    if (currentMembership == null) {
-      throw StateError('Membership nao encontrado.');
-    }
+    final normalizedMembershipId = membershipId.trim();
+    final actorUidForAudit = (reactivatedByUid ?? 'system').trim();
+    TenantMembership? currentMembership;
+    _AuditActorIdentity? actorIdentity;
 
-    if (!currentMembership.isActive) {
-      await assertSeatCapacityForActivation(
-        tenantId: currentMembership.tenantId,
-        targetMembershipId: currentMembership.membershipId,
-      );
-    }
-
-    final actorUidForAudit = reactivatedByUid ?? 'system';
-    final actorIdentity = await _resolveAuditActorIdentity(actorUidForAudit);
-    final updated = await _firestore.runTransaction<TenantMembership>((
-      tx,
-    ) async {
-      final membershipRef = _firestore
-          .collection('tenant_memberships')
-          .doc(membershipId);
-      final snapshot = await tx.get(membershipRef);
-      if (!snapshot.exists) {
-        throw StateError('Membership nao encontrado.');
+    try {
+      currentMembership = await loadById(normalizedMembershipId);
+      if (currentMembership == null) {
+        throw StateError(
+          'Membership nao encontrado. [membershipId=$normalizedMembershipId]',
+        );
       }
 
-      final currentData = snapshot.data() ?? <String, dynamic>{};
-      currentData.putIfAbsent('membershipId', () => snapshot.id);
-      final current = TenantMembership.fromMap(currentData);
-      final updated = current.reactivate();
+      actorIdentity = await _resolveAuditActorIdentity(actorUidForAudit);
 
-      await _applyHierarchyAggregateDelta(
-        tx: tx,
-        previous: current,
-        next: updated,
+      if (!currentMembership.isActive) {
+        await assertSeatCapacityForActivation(
+          tenantId: currentMembership.tenantId,
+          targetMembershipId: currentMembership.membershipId,
+        );
+      }
+
+      final transition = await _firestore
+          .runTransaction<_ReactivationTransition>((tx) async {
+            final membershipRef = _firestore
+                .collection('tenant_memberships')
+                .doc(normalizedMembershipId);
+            final snapshot = await tx.get(membershipRef);
+            if (!snapshot.exists) {
+              throw StateError('Membership nao encontrado.');
+            }
+
+            final currentData = snapshot.data() ?? <String, dynamic>{};
+            currentData.putIfAbsent('membershipId', () => snapshot.id);
+            final current = TenantMembership.fromMap(currentData);
+            final updated = current.reactivate();
+
+            tx.set(membershipRef, updated.toMap(), SetOptions(merge: true));
+            return _ReactivationTransition(previous: current, updated: updated);
+          });
+
+      await _tryApplyReactivationSideEffects(
+        previous: transition.previous,
+        updated: transition.updated,
+        actorIdentity: actorIdentity,
+        reason: reason,
       );
 
-      _setAuditInTransaction(
-        tx: tx,
+      return transition.updated;
+    } on FirebaseException catch (error, stackTrace) {
+      if (error.code.trim().toLowerCase() == 'permission-denied') {
+        try {
+          return await _reactivateMembershipViaFunction(
+            membershipId: normalizedMembershipId,
+            tenantId: currentMembership?.tenantId,
+            optimisticSource: currentMembership,
+          );
+        } on StateError catch (fallbackError, fallbackStackTrace) {
+          _logReactivationFailure(
+            tenantId: currentMembership?.tenantId ?? '',
+            membershipId: normalizedMembershipId,
+            actorUid: actorUidForAudit,
+            targetUid: currentMembership?.uid ?? '',
+            failureCode: 'fallback_state_error',
+            failureDetail: fallbackError.message.toString(),
+            stackTrace: fallbackStackTrace,
+          );
+          throw StateError(
+            'Falha Firestore ao reativar (${error.code}) e fallback HTTP falhou: '
+            '${fallbackError.message}',
+          );
+        } catch (fallbackError, fallbackStackTrace) {
+          _logReactivationFailure(
+            tenantId: currentMembership?.tenantId ?? '',
+            membershipId: normalizedMembershipId,
+            actorUid: actorUidForAudit,
+            targetUid: currentMembership?.uid ?? '',
+            failureCode: 'fallback_unexpected_${fallbackError.runtimeType}',
+            failureDetail: fallbackError.toString(),
+            stackTrace: fallbackStackTrace,
+          );
+          throw StateError(
+            'Falha Firestore ao reativar (${error.code}) e fallback HTTP retornou erro inesperado.',
+          );
+        }
+      }
+
+      _logReactivationFailure(
+        tenantId: currentMembership?.tenantId ?? '',
+        membershipId: normalizedMembershipId,
+        actorUid: actorUidForAudit,
+        targetUid: currentMembership?.uid ?? '',
+        failureCode: 'firestore_${error.code}_stage_membership_update',
+        failureDetail: error.message ?? error.toString(),
+        stackTrace: stackTrace,
+      );
+      throw StateError(
+        'Falha Firestore ao reativar (${error.code}). '
+        '${_humanReadableFirebaseMessage(error)} '
+        '[tenantId=${currentMembership?.tenantId ?? 'unknown'} membershipId=$normalizedMembershipId actorUid=$actorUidForAudit]',
+      );
+    } on StateError catch (error, stackTrace) {
+      _logReactivationFailure(
+        tenantId: currentMembership?.tenantId ?? '',
+        membershipId: normalizedMembershipId,
+        actorUid: actorUidForAudit,
+        targetUid: currentMembership?.uid ?? '',
+        failureCode: 'state_error',
+        failureDetail: error.message.toString(),
+        stackTrace: stackTrace,
+      );
+      rethrow;
+    } catch (error, stackTrace) {
+      _logReactivationFailure(
+        tenantId: currentMembership?.tenantId ?? '',
+        membershipId: normalizedMembershipId,
+        actorUid: actorUidForAudit,
+        targetUid: currentMembership?.uid ?? '',
+        failureCode: 'unexpected_${error.runtimeType}',
+        failureDetail: error.toString(),
+        stackTrace: stackTrace,
+      );
+      throw StateError(
+        'Erro inesperado ao reativar membership (${error.runtimeType}).',
+      );
+    }
+  }
+
+  Future<TenantMembership> _reactivateMembershipViaFunction({
+    required String membershipId,
+    String? tenantId,
+    TenantMembership? optimisticSource,
+  }) async {
+    final currentUser = FirebaseAuth.instance.currentUser;
+    if (currentUser == null) {
+      throw StateError('Sessao expirada para fallback de reativacao.');
+    }
+
+    final idToken = await currentUser.getIdToken();
+    final response = await http
+        .post(
+          Uri.parse(_reactivationFunctionUrl),
+          headers: <String, String>{
+            'Accept': 'application/json',
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $idToken',
+          },
+          body: jsonEncode(<String, Object?>{
+            'membershipId': membershipId,
+            if ((tenantId ?? '').trim().isNotEmpty) 'tenantId': tenantId,
+          }),
+        )
+        .timeout(const Duration(seconds: 40));
+
+    final payload = _decodeJsonMap(response.body);
+    if (response.statusCode != 200) {
+      throw StateError(
+        _readFunctionErrorMessage(
+          payload,
+          fallback:
+              'Falha no fallback HTTP de reativacao (HTTP ${response.statusCode}).',
+        ),
+      );
+    }
+
+    try {
+      final refreshed = await loadById(membershipId);
+      if (refreshed != null && refreshed.isActive) {
+        return refreshed;
+      }
+    } on FirebaseException {
+      // Ignore read-after-write failures and use payload/optimistic fallback.
+    }
+
+    final fallbackMembershipData = payload['membership'];
+    if (fallbackMembershipData is Map) {
+      final normalized = fallbackMembershipData.map(
+        (key, value) => MapEntry(key.toString(), value),
+      );
+      final membership = TenantMembership.fromMap(normalized);
+      if (membership.isActive) {
+        return membership;
+      }
+    }
+
+    if (optimisticSource != null) {
+      return optimisticSource.reactivate(lastSyncedAt: DateTime.now().toUtc());
+    }
+
+    throw StateError(
+      'Fallback HTTP retornou sucesso sem refletir membership ativo no cliente.',
+    );
+  }
+
+  Map<String, dynamic> _decodeJsonMap(String body) {
+    if (body.trim().isEmpty) {
+      return <String, dynamic>{};
+    }
+
+    final decoded = jsonDecode(body);
+    if (decoded is Map<String, dynamic>) {
+      return decoded;
+    }
+
+    if (decoded is Map) {
+      return decoded.map((key, value) => MapEntry(key.toString(), value));
+    }
+
+    return <String, dynamic>{};
+  }
+
+  String _readFunctionErrorMessage(
+    Map<String, dynamic> payload, {
+    required String fallback,
+  }) {
+    final message = (payload['message'] ?? '').toString().trim();
+    if (message.isNotEmpty) {
+      return message;
+    }
+
+    final error = (payload['error'] ?? '').toString().trim();
+    if (error.isNotEmpty) {
+      return '$fallback [$error]';
+    }
+
+    return fallback;
+  }
+
+  Future<void> _tryApplyReactivationSideEffects({
+    required TenantMembership previous,
+    required TenantMembership updated,
+    required _AuditActorIdentity actorIdentity,
+    String? reason,
+  }) async {
+    try {
+      await _firestore.runTransaction((tx) async {
+        await _applyHierarchyAggregateDelta(
+          tx: tx,
+          previous: previous,
+          next: updated,
+        );
+      });
+    } on FirebaseException catch (error, stackTrace) {
+      _logReactivationFailure(
+        tenantId: updated.tenantId,
+        membershipId: updated.membershipId,
+        actorUid: actorIdentity.uid,
+        targetUid: updated.uid,
+        failureCode: 'side_effect_hierarchy_${error.code}',
+        failureDetail: error.message ?? error.toString(),
+        stackTrace: stackTrace,
+      );
+    } catch (error, stackTrace) {
+      _logReactivationFailure(
+        tenantId: updated.tenantId,
+        membershipId: updated.membershipId,
+        actorUid: actorIdentity.uid,
+        targetUid: updated.uid,
+        failureCode: 'side_effect_hierarchy_${error.runtimeType}',
+        failureDetail: error.toString(),
+        stackTrace: stackTrace,
+      );
+    }
+
+    try {
+      await _writeAudit(
         tenantId: updated.tenantId,
         membershipId: updated.membershipId,
         action: 'membership_reactivated',
@@ -958,36 +1206,71 @@ class TenantMembershipService {
         actorEmail: actorIdentity.email,
         details: {'reason': reason},
       );
-
-      tx.set(membershipRef, updated.toMap(), SetOptions(merge: true));
-      return updated;
-    });
-
-    return updated;
+    } on FirebaseException catch (error, stackTrace) {
+      _logReactivationFailure(
+        tenantId: updated.tenantId,
+        membershipId: updated.membershipId,
+        actorUid: actorIdentity.uid,
+        targetUid: updated.uid,
+        failureCode: 'side_effect_audit_${error.code}',
+        failureDetail: error.message ?? error.toString(),
+        stackTrace: stackTrace,
+      );
+    } catch (error, stackTrace) {
+      _logReactivationFailure(
+        tenantId: updated.tenantId,
+        membershipId: updated.membershipId,
+        actorUid: actorIdentity.uid,
+        targetUid: updated.uid,
+        failureCode: 'side_effect_audit_${error.runtimeType}',
+        failureDetail: error.toString(),
+        stackTrace: stackTrace,
+      );
+    }
   }
 
   Future<TenantMembership> reactivateMembershipByActor({
     required String membershipId,
     required String actorUid,
   }) async {
-    final target = await loadById(membershipId);
-    if (target == null) {
-      throw StateError('Membership nao encontrado.');
-    }
+    final normalizedMembershipId = membershipId.trim();
+    final normalizedActorUid = actorUid.trim();
+    try {
+      final target = await loadById(normalizedMembershipId);
+      if (target == null) {
+        throw StateError(
+          'Membership nao encontrado. [membershipId=$normalizedMembershipId]',
+        );
+      }
 
-    if (!await _canActorManageTarget(
-      tenantId: target.tenantId,
-      actorUid: actorUid,
-      target: target,
-    )) {
-      throw StateError('Actor sem permissao para reativar este membership.');
-    }
+      if (!await _canActorManageTarget(
+        tenantId: target.tenantId,
+        actorUid: normalizedActorUid,
+        target: target,
+      )) {
+        final actorDebug = await _loadActorPermissionDebug(
+          tenantId: target.tenantId,
+          actorUid: normalizedActorUid,
+        );
+        throw StateError(
+          'Actor sem permissao para reativar este membership. '
+          '[tenantId=${target.tenantId} actorUid=$normalizedActorUid actorPlatformRole=${actorDebug['platformRole']} actorTenantRole=${actorDebug['tenantRole']} actorTenantState=${actorDebug['tenantState']} targetRole=${target.role} targetUid=${target.uid}]',
+        );
+      }
 
-    return reactivateMembership(
-      membershipId: membershipId,
-      reactivatedByUid: actorUid,
-      reason: 'Reativado por governança do tenant.',
-    );
+      return await reactivateMembership(
+        membershipId: normalizedMembershipId,
+        reactivatedByUid: normalizedActorUid,
+        reason: 'Reativado por governança do tenant.',
+      );
+    } on FirebaseException catch (error) {
+      if (error.code.trim().toLowerCase() == 'permission-denied') {
+        return await _reactivateMembershipViaFunction(
+          membershipId: normalizedMembershipId,
+        );
+      }
+      rethrow;
+    }
   }
 
   Future<TenantMembership> leaveTenant({
@@ -1757,6 +2040,13 @@ class TenantMembershipService {
       final parent = TenantMembership.fromMap(parentData);
       final parentRole = parent.role.trim().toLowerCase();
 
+      // Owner aggregate counters are not used for governance checks and
+      // updating owner membership docs from this flow can be blocked by
+      // Firestore rules in client-side transactions.
+      if (parentRole == 'owner') {
+        continue;
+      }
+
       var sellerCount = parent.activeSellerChildrenCount;
       var representativeCount = parent.activeRepresentativeChildrenCount;
 
@@ -1789,6 +2079,77 @@ class TenantMembershipService {
     return value;
   }
 
+  Future<Map<String, String>> _loadActorPermissionDebug({
+    required String tenantId,
+    required String actorUid,
+  }) async {
+    final userDoc = await _firestore.collection('usuarios').doc(actorUid).get();
+    final userData = userDoc.data() ?? <String, dynamic>{};
+    final platformRole = (userData['platformRole'] ?? '').toString().trim();
+
+    final membershipSnapshot = await _firestore
+        .collection('tenant_memberships')
+        .where('tenantId', isEqualTo: tenantId)
+        .where('uid', isEqualTo: actorUid)
+        .limit(1)
+        .get();
+
+    if (membershipSnapshot.docs.isEmpty) {
+      return {
+        'platformRole': platformRole.isEmpty ? 'none' : platformRole,
+        'tenantRole': 'none',
+        'tenantState': 'membership_not_found',
+      };
+    }
+
+    final membershipData = membershipSnapshot.docs.first.data();
+    final tenantRole = (membershipData['role'] ?? '').toString().trim();
+    final ativo = membershipData['ativo'] == true;
+    final state = (membershipData['state'] ?? '').toString().trim();
+    return {
+      'platformRole': platformRole.isEmpty ? 'none' : platformRole,
+      'tenantRole': tenantRole.isEmpty ? 'none' : tenantRole,
+      'tenantState': 'ativo=$ativo,state=${state.isEmpty ? 'empty' : state}',
+    };
+  }
+
+  void _logReactivationFailure({
+    required String tenantId,
+    required String membershipId,
+    required String actorUid,
+    required String targetUid,
+    required String failureCode,
+    required String failureDetail,
+    StackTrace? stackTrace,
+  }) {
+    developer.log(
+      'reactivateMembership_failed '
+      'tenantId=$tenantId membershipId=$membershipId actorUid=$actorUid '
+      'targetUid=$targetUid failureCode=$failureCode detail=$failureDetail',
+      name: 'TenantMembershipService',
+      error: failureDetail,
+      stackTrace: stackTrace,
+    );
+  }
+
+  String _humanReadableFirebaseMessage(FirebaseException error) {
+    final message = (error.message ?? '').trim();
+    if (message.isNotEmpty) {
+      return message;
+    }
+
+    switch (error.code.trim().toLowerCase()) {
+      case 'permission-denied':
+        return 'Permissao negada pela regra do Firestore para este perfil.';
+      case 'unauthenticated':
+        return 'Sessao expirada ou usuario nao autenticado.';
+      case 'failed-precondition':
+        return 'Pre-condicao invalida para concluir a reativacao.';
+      default:
+        return 'Falha sem detalhe adicional retornado pelo Firestore.';
+    }
+  }
+
   Map<String, bool> _defaultGovernancePolicy() {
     return {
       'allowManagerDisableRepresentative': false,
@@ -1815,4 +2176,14 @@ class _AuditActorIdentity {
   final String uid;
   final String label;
   final String? email;
+}
+
+class _ReactivationTransition {
+  const _ReactivationTransition({
+    required this.previous,
+    required this.updated,
+  });
+
+  final TenantMembership previous;
+  final TenantMembership updated;
 }

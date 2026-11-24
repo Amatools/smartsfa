@@ -67,6 +67,7 @@ function createBillingProviderOrchestration({
       tenantId,
       fetchAsaasApiJson,
       buildTenantPatchFromAsaasEvent,
+      loadAsaasInternalPlanMapping,
     });
   }
 
@@ -141,6 +142,7 @@ function createBillingProviderOrchestration({
           resolveTenantIdFromAsaasReferences,
           buildTenantPatchFromAsaasEvent,
           enforceTenantSeatAllowanceForTenant,
+          loadAsaasInternalPlanMapping,
         }),
       }),
     });

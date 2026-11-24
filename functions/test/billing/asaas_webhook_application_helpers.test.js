@@ -85,6 +85,7 @@ test('applyAsaasWebhookEventToTenant applies patch and returns billing status', 
   const firestore = createTenantsFirestore({
     tenant_1: {
       billingStatus: 'active',
+      billingSeatsAddon: 2,
     },
   });
 
@@ -99,8 +100,16 @@ test('applyAsaasWebhookEventToTenant applies patch and returns billing status', 
       assert.equal(webhookEnvironment, 'production');
       assert.equal(currentTenantData.billingStatus, 'active');
       return {
+        billingPlanKey: 'representacoes_starter',
         billingStatus: 'past_due',
         billingUpdatedAt: '2026-01-10T00:00:00.000Z',
+      };
+    },
+    loadAsaasInternalPlanMapping: async ({ billingPlanKey }) => {
+      assert.equal(billingPlanKey, 'representacoes_starter');
+      return {
+        mappingType: 'base',
+        includedSeats: 3,
       };
     },
     enforceTenantSeatAllowanceForTenant: async ({ tenantId }) => {
@@ -118,6 +127,8 @@ test('applyAsaasWebhookEventToTenant applies patch and returns billing status', 
   assert.equal(firestore.writes[0].id, 'tenant_1');
   assert.equal(firestore.writes[0].options.merge, true);
   assert.equal(firestore.writes[0].patch.billingStatus, 'past_due');
+  assert.equal(firestore.writes[0].patch.billingSeatsIncluded, 3);
+  assert.equal(firestore.writes[0].patch.billingSeatsAddon, 2);
   assert.equal(firestore.providerRefWrites.length, 1);
   assert.equal(firestore.providerRefWrites[0].id, 'tenant_1');
   assert.equal(firestore.providerRefWrites[0].options.merge, true);

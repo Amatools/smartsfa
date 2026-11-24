@@ -348,6 +348,7 @@ test('asaas helpers normalize values and parse references', () => {
     asaasWebhookHelpers.normalizeAsaasDateToIso('2026-01-10').startsWith('2026-01-10'),
     true,
   );
+  assert.equal(asaasWebhookHelpers.normalizeAsaasDateToIso('2026-99-99'), '');
 
   const refFromJson = asaasWebhookHelpers.extractAsaasReferenceInfo(
     '{"tenantId":"t1","billingPlanKey":"Enterprise Plus"}',
@@ -365,6 +366,14 @@ test('asaas helpers normalize values and parse references', () => {
     billingPlanKey: 'solo',
   });
 
+  const refFromLegacy = asaasWebhookHelpers.extractAsaasReferenceInfo(
+    'smartsfa:tenant_legacy:enterprise:1763900000000',
+  );
+  assert.deepEqual(refFromLegacy, {
+    tenantId: 'tenant_legacy',
+    billingPlanKey: 'enterprise',
+  });
+
   assert.equal(asaasCheckoutHelpers.mapStripeIntervalToAsaasCycle('month', 3), 'QUARTERLY');
   assert.deepEqual(asaasCheckoutHelpers.normalizeAsaasBillingTypes(['pix', 'CREDIT_CARD', 'pix']), [
     'PIX',
@@ -377,6 +386,6 @@ test('asaas helpers normalize values and parse references', () => {
       tenantId: 'tenant_1',
       billingPlanKey: 'enterprise',
     }),
-    /^smartsfa:tenant_1:enterprise:/,
+    /tenantId=tenant_1/,
   );
 });

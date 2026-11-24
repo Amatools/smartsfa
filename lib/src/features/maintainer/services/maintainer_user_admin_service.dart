@@ -175,6 +175,13 @@ class MaintainerTenantBillingWorkspace {
     required this.billingUpdatedAt,
     required this.billingGraceUntilAt,
     required this.stripeCustomerId,
+    required this.billingSeatsIncluded,
+    required this.billingSeatsAddon,
+    required this.seatEnforcementIncludedSeats,
+    required this.seatEnforcementAddonSeats,
+    required this.seatEnforcementLimitConfigured,
+    required this.seatEnforcementRegularActiveCount,
+    required this.seatEnforcementIrregularActiveCount,
   });
 
   final String tenantId;
@@ -189,6 +196,13 @@ class MaintainerTenantBillingWorkspace {
   final DateTime? billingUpdatedAt;
   final DateTime? billingGraceUntilAt;
   final String stripeCustomerId;
+  final int billingSeatsIncluded;
+  final int billingSeatsAddon;
+  final int seatEnforcementIncludedSeats;
+  final int seatEnforcementAddonSeats;
+  final int seatEnforcementLimitConfigured;
+  final int seatEnforcementRegularActiveCount;
+  final int seatEnforcementIrregularActiveCount;
 
   String get normalizedBillingStatus => billingStatus.trim().toLowerCase();
 
@@ -213,6 +227,26 @@ class MaintainerTenantBillingWorkspace {
       billingUpdatedAt: _readDateTimeRaw(data['billingUpdatedAt']),
       billingGraceUntilAt: _readDateTimeRaw(data['billingGraceUntilAt']),
       stripeCustomerId: (data['stripeCustomerId'] ?? '').toString().trim(),
+      billingSeatsIncluded: _readNonNegativeIntRaw(data['billingSeatsIncluded']),
+      billingSeatsAddon: _readNonNegativeIntRaw(
+        data['billingSeatsAddon'],
+        fallback: _readNonNegativeIntRaw(data['billingSeatAddons']),
+      ),
+      seatEnforcementIncludedSeats: _readNonNegativeIntRaw(
+        data['seatEnforcementIncludedSeats'],
+      ),
+      seatEnforcementAddonSeats: _readNonNegativeIntRaw(
+        data['seatEnforcementAddonSeats'],
+      ),
+      seatEnforcementLimitConfigured: _readNonNegativeIntRaw(
+        data['seatEnforcementLimitConfigured'],
+      ),
+      seatEnforcementRegularActiveCount: _readNonNegativeIntRaw(
+        data['seatEnforcementRegularActiveCount'],
+      ),
+      seatEnforcementIrregularActiveCount: _readNonNegativeIntRaw(
+        data['seatEnforcementIrregularActiveCount'],
+      ),
     );
   }
 
@@ -227,6 +261,23 @@ class MaintainerTenantBillingWorkspace {
       return DateTime.tryParse(raw);
     }
     return null;
+  }
+
+  static int _readNonNegativeIntRaw(Object? raw, {int fallback = 0}) {
+    if (raw is int) {
+      return raw < 0 ? 0 : raw;
+    }
+    if (raw is num) {
+      final parsed = raw.toInt();
+      return parsed < 0 ? 0 : parsed;
+    }
+    if (raw is String) {
+      final parsed = int.tryParse(raw.trim());
+      if (parsed != null) {
+        return parsed < 0 ? 0 : parsed;
+      }
+    }
+    return fallback < 0 ? 0 : fallback;
   }
 }
 
@@ -267,31 +318,35 @@ class MaintainerUserAdminService {
 
   Stream<List<MaintainerUserTenantMembership>> watchTenantMemberships({
     int limit = 1500,
+    bool activeOnly = true,
   }) {
-    return _firestore
+    Query<Map<String, dynamic>> query = _firestore
         .collection('tenant_memberships')
-        .where('ativo', isEqualTo: true)
-        .limit(limit)
-        .snapshots()
-        .map((snapshot) {
-          final memberships = snapshot.docs
-              .map(MaintainerUserTenantMembership.fromDoc)
-              .where(
-                (membership) =>
-                    membership.uid.isNotEmpty && membership.tenantId.isNotEmpty,
-              )
-              .toList(growable: false);
+        .limit(limit);
 
-          memberships.sort((a, b) {
-            final tenantOrder = a.tenantId.compareTo(b.tenantId);
-            if (tenantOrder != 0) {
-              return tenantOrder;
-            }
-            return a.uid.compareTo(b.uid);
-          });
+    if (activeOnly) {
+      query = query.where('ativo', isEqualTo: true);
+    }
 
-          return memberships;
-        });
+    return query.snapshots().map((snapshot) {
+      final memberships = snapshot.docs
+          .map(MaintainerUserTenantMembership.fromDoc)
+          .where(
+            (membership) =>
+                membership.uid.isNotEmpty && membership.tenantId.isNotEmpty,
+          )
+          .toList(growable: false);
+
+      memberships.sort((a, b) {
+        final tenantOrder = a.tenantId.compareTo(b.tenantId);
+        if (tenantOrder != 0) {
+          return tenantOrder;
+        }
+        return a.uid.compareTo(b.uid);
+      });
+
+      return memberships;
+    });
   }
 
   Stream<Map<String, String>> watchTenantNamesById({int limit = 1500}) {

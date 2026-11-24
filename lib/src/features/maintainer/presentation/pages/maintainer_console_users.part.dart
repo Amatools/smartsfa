@@ -106,7 +106,7 @@ extension _MaintainerConsoleUsersPart on _MaintainerConsolePageState {
     required bool canManageUserPermissions,
   }) {
     return StreamBuilder<List<MaintainerUserTenantMembership>>(
-      stream: _userAdminService.watchTenantMemberships(),
+      stream: _userAdminService.watchTenantMemberships(activeOnly: false),
       builder: (context, membershipsSnapshot) {
         if (membershipsSnapshot.connectionState == ConnectionState.waiting) {
           return const LinearProgressIndicator(minHeight: 2);
@@ -121,19 +121,16 @@ extension _MaintainerConsoleUsersPart on _MaintainerConsolePageState {
         final memberships =
             membershipsSnapshot.data ??
             const <MaintainerUserTenantMembership>[];
-        final activeMemberships = memberships
-            .where((membership) => membership.isActiveMembership)
-            .toList(growable: false);
 
         final tenantIdsByUid = <String, Set<String>>{};
-        for (final membership in activeMemberships) {
+        for (final membership in memberships) {
           tenantIdsByUid
               .putIfAbsent(membership.uid, () => <String>{})
               .add(membership.tenantId);
         }
 
         final tenantOptions =
-            activeMemberships
+            memberships
                 .map((membership) => membership.tenantId)
                 .toSet()
                 .toList(growable: false)

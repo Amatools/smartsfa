@@ -36,6 +36,33 @@ function normalizeAsaasPlanMapping(rawMapping, billingPlanKey) {
   };
 }
 
+function normalizeEmailCandidate(value) {
+  const email = String(value ?? '').trim().toLowerCase();
+  if (!email) {
+    return '';
+  }
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : '';
+}
+
+function resolveTenantBillingEmail(tenantData) {
+  const candidates = [
+    tenantData?.emailComercial,
+    tenantData?.billingOwnerEmail,
+    tenantData?.email,
+    tenantData?.contatoResponsavelEmail,
+    tenantData?.contactEmail,
+  ];
+
+  for (const candidate of candidates) {
+    const normalized = normalizeEmailCandidate(candidate);
+    if (normalized) {
+      return normalized;
+    }
+  }
+
+  return '';
+}
+
 async function loadAsaasInternalPlanMapping({
   firestore,
   billingPlanKey,
@@ -213,7 +240,7 @@ async function resolveAsaasPlanMapping({
   const customerData = {
     name: tenantName || `Tenant ${normalizedPlanKey}`,
   };
-  const tenantEmail = String(tenantData?.email ?? '').trim().toLowerCase();
+  const tenantEmail = resolveTenantBillingEmail(tenantData);
   if (tenantEmail) {
     customerData.email = tenantEmail;
   }

@@ -6,6 +6,7 @@ async function applyAsaasWebhookEventToTenant({
   resolveTenantIdFromAsaasReferences,
   buildTenantPatchFromAsaasEvent,
   enforceTenantSeatAllowanceForTenant,
+  loadAsaasInternalPlanMapping,
 }) {
   const tenantId = await resolveTenantIdFromAsaasReferences({
     firestore,
@@ -35,6 +36,36 @@ async function applyAsaasWebhookEventToTenant({
     currentTenantData: tenantData,
     webhookEnvironment: String(asaasRuntime?.environment ?? '').trim(),
   });
+
+  const normalizedBillingPlanKey = String(patch.billingPlanKey ?? '')
+    .trim()
+    .toLowerCase();
+  if (normalizedBillingPlanKey && typeof loadAsaasInternalPlanMapping === 'function') {
+    try {
+      const mapping = await loadAsaasInternalPlanMapping({
+        firestore,
+        billingPlanKey: normalizedBillingPlanKey,
+      });
+      const includedSeats = Number(mapping?.includedSeats ?? NaN);
+      if (mapping && mapping.mappingType === 'base' && Number.isFinite(includedSeats)) {
+        patch.billingSeatsIncluded = Math.max(0, Math.floor(includedSeats));
+      }
+    } catch (error) {
+      console.error('asaas webhook seat mapping resolution failed', {
+        tenantId,
+        billingPlanKey: normalizedBillingPlanKey,
+        eventType,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  const currentAddonSeats = Number(
+    tenantData?.billingSeatsAddon ?? tenantData?.billingSeatAddons ?? 0,
+  );
+  if (Number.isFinite(currentAddonSeats) && currentAddonSeats >= 0) {
+    patch.billingSeatsAddon = Math.floor(currentAddonSeats);
+  }
 
   await tenantRef.set(patch, { merge: true });
 

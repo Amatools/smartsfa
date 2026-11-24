@@ -58,11 +58,28 @@ async function resolveTenantIdFromAsaasReferences({
     }
   }
 
-  const checkoutId = String(checkout?.id ?? '').trim();
+  const checkoutId = String(payment?.checkoutSession ?? checkout?.id ?? '').trim();
   if (checkoutId) {
     const snapshot = await firestore
       .collection('tenants')
       .where('asaasCheckoutId', '==', checkoutId)
+      .limit(1)
+      .get();
+    if (!snapshot.empty) {
+      return snapshot.docs[0].id;
+    }
+  }
+
+  const externalReferences = [
+    String(payment?.externalReference ?? '').trim(),
+    String(subscription?.externalReference ?? '').trim(),
+    String(checkout?.externalReference ?? '').trim(),
+  ].filter((value) => value);
+
+  for (const externalReference of externalReferences) {
+    const snapshot = await firestore
+      .collection('tenants')
+      .where('asaasCheckoutExternalReference', '==', externalReference)
       .limit(1)
       .get();
     if (!snapshot.empty) {

@@ -93,7 +93,13 @@ function normalizeAsaasMinutesToExpire(value) {
 
 function buildAsaasCheckoutExternalReference({ tenantId, billingPlanKey }) {
   const now = Date.now();
-  return `smartsfa:${tenantId}:${billingPlanKey}:${now}`.slice(0, 200);
+  const params = new URLSearchParams({
+    source: 'smartsfa',
+    tenantId: String(tenantId ?? '').trim(),
+    billingPlanKey: String(billingPlanKey ?? '').trim(),
+    ts: String(now),
+  });
+  return params.toString().slice(0, 200);
 }
 
 function buildAsaasCheckoutPayload({
@@ -104,8 +110,10 @@ function buildAsaasCheckoutPayload({
   callback,
 }) {
   const plan = resolvedPlan.mapping;
-  const billingTypes = normalizeAsaasBillingTypes(payload?.billingTypes);
   const chargeType = normalizeAsaasChargeType(payload?.chargeType);
+  const rawBillingTypes = normalizeAsaasBillingTypes(payload?.billingTypes);
+  const billingTypes =
+    chargeType === 'RECURRENT' ? ['CREDIT_CARD'] : rawBillingTypes;
   const minutesToExpire = normalizeAsaasMinutesToExpire(payload?.minutesToExpire);
   const dueDate = new Date();
   dueDate.setUTCDate(dueDate.getUTCDate() + 1);
@@ -133,8 +141,14 @@ function buildAsaasCheckoutPayload({
   };
 
   const customerData = plan.customerData;
-  if (customerData?.name) {
-    requestPayload.customerData = customerData;
+  const normalizedCpfCnpj = String(customerData?.cpfCnpj ?? '')
+    .replace(/\D+/g, '')
+    .slice(0, 14);
+  if (normalizedCpfCnpj) {
+    requestPayload.customerData = {
+      ...(customerData || {}),
+      cpfCnpj: normalizedCpfCnpj,
+    };
   }
 
   if (chargeType === 'RECURRENT') {

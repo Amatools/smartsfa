@@ -230,6 +230,69 @@ test('createAsaasCheckoutSession requires quoteId for Asaas checkout', async () 
   assert.equal(writes.length, 0);
 });
 
+test('createAsaasCheckoutSession auto-generates quote when quoteId is missing and quote helper is provided', async () => {
+  const { firestore, tenantWrites, quoteWrites, providerRefWrites } =
+    createCheckoutFirestoreWithQuotes();
+
+  const result = await createAsaasCheckoutSession({
+    firestore,
+    tenantId: 'tenant_3',
+    tenantData: {},
+    payload: {
+      billingPlanKey: 'Enterprise',
+    },
+    providerSelection: {
+      source: 'preferred_provider',
+      hasLinkedContract: false,
+    },
+    billingProviderAsaas: 'asaas',
+    normalizeBillingPlanKey: (v) => String(v ?? '').trim().toLowerCase(),
+    resolveAsaasCallbackUrls: () => ({
+      ok: true,
+      callback: {
+        successUrl: 'https://portal.example/success',
+      },
+    }),
+    loadAsaasIntegrationRuntime: async () => ({
+      ok: true,
+      environment: 'sandbox',
+      asaasApiBaseUrl: 'https://sandbox.asaas.com',
+      asaasApiKey: 'api_key_1',
+    }),
+    resolveAsaasPlanMapping: async () => ({
+      ok: true,
+      mapping: {
+        billingPlanKey: 'enterprise',
+        amount: 45.9,
+      },
+    }),
+    buildAsaasCheckoutPayload: () => ({
+      externalReference: 'smartsfa:tenant_3:enterprise:autoquote',
+    }),
+    fetchAsaasApiJson: async () => ({
+      id: 'chk_autoquote_1',
+      link: 'https://asaas.com/checkout/chk_autoquote_1',
+      status: 'PENDING',
+      externalReference: 'smartsfa:tenant_3:enterprise:autoquote',
+    }),
+    createAsaasBillingQuote: async () => ({
+      ok: true,
+      status: 200,
+      body: {
+        quoteId: 'quote_open',
+      },
+    }),
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.quoteId, 'quote_open');
+  assert.equal(result.body.checkoutSessionId, 'chk_autoquote_1');
+  assert.equal(tenantWrites.length, 1);
+  assert.equal(quoteWrites.length, 1);
+  assert.equal(providerRefWrites.length, 1);
+});
+
 test('createAsaasCheckoutSession rejects expired quote for quote-based checkout', async () => {
   const { firestore } = createCheckoutFirestoreWithQuotes();
 

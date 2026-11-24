@@ -189,3 +189,32 @@ test('resolveAsaasPlanMapping returns normalized plan payload', async () => {
   assert.equal(result.mapping.customerData.email, 'billing@acme.com');
   assert.equal(result.mapping.customerData.cpfCnpj, '12345678000199');
 });
+
+test('resolveAsaasPlanMapping falls back to billing owner email when tenant email is missing', async () => {
+  const firestore = createPlanMappingsFirestore({
+    enterprise: {
+      billingPlanKey: 'enterprise',
+      amountCents: 2590,
+      currency: 'brl',
+      interval: 'month',
+      intervalCount: 1,
+      planDisplayName: 'Plano Enterprise Plus',
+      active: true,
+    },
+  });
+
+  const result = await resolveAsaasPlanMapping({
+    firestore,
+    tenantData: {
+      displayName: 'Tenant Fallback',
+      email: '',
+      emailComercial: 'invalido-sem-arroba',
+      billingOwnerEmail: 'owner.billing@tenant.com',
+    },
+    billingPlanKey: 'enterprise',
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.mapping.customerData.name, 'Tenant Fallback');
+  assert.equal(result.mapping.customerData.email, 'owner.billing@tenant.com');
+});

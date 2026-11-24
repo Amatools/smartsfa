@@ -204,6 +204,61 @@ void main() {
       expect(reactivated.state.value, 'active');
     });
 
+    test('reactivateMembership honors seatEnforcementAddonSeats when billing addon is absent', () async {
+      await firestore.collection('tenants').doc('tenant_enforced_addon').set({
+        'billingProvider': 'stripe',
+        'billingPlanKey': 'representacoes_starter',
+        'billingStatus': 'active',
+        'workspaceType': 'rep_workspace',
+        'billingSeatsIncluded': '',
+        'billingSeatsAddon': null,
+        'seatEnforcementIncludedSeats': 1,
+        'seatEnforcementAddonSeats': 1,
+        'seatEnforcementLimitConfigured': 2,
+      });
+
+      await firestore
+          .collection('tenant_memberships')
+          .doc('tenant_enforced_addon_owner')
+          .set({
+            'membershipId': 'tenant_enforced_addon_owner',
+            'tenantId': 'tenant_enforced_addon',
+            'uid': 'owner_addon',
+            'role': 'owner',
+            'ativo': true,
+            'defaultTenant': true,
+            'ownerId': 'owner_addon',
+            'gerenteId': 'owner_addon',
+            'representanteId': 'owner_addon',
+            'vendedorId': 'owner_addon',
+            'state': 'active',
+          });
+
+      await firestore
+          .collection('tenant_memberships')
+          .doc('tenant_enforced_addon_u2')
+          .set({
+            'membershipId': 'tenant_enforced_addon_u2',
+            'tenantId': 'tenant_enforced_addon',
+            'uid': 'u2',
+            'role': 'vendedor',
+            'ativo': false,
+            'defaultTenant': false,
+            'ownerId': 'owner_addon',
+            'gerenteId': 'owner_addon',
+            'representanteId': 'owner_addon',
+            'vendedorId': 'u2',
+            'state': 'inactive',
+          });
+
+      final reactivated = await service.reactivateMembership(
+        membershipId: 'tenant_enforced_addon_u2',
+      );
+
+      expect(reactivated.ativo, isTrue);
+      expect(reactivated.state.value, 'active');
+    });
+
     test(
       'loadSeatCapacity resolves included seats from asaas catalog',
       () async {
