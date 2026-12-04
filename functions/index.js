@@ -362,6 +362,9 @@ const {
   createScheduledManagementAdapters,
 } = require('./src/billing/scheduled_management_adapter_helpers');
 const {
+  createStripeCatalogHttpEndpointAdapters,
+} = require('./src/billing/stripe_catalog_http_endpoint_adapter_helpers');
+const {
   parseDateToUnixMs,
   readMembershipOrderingMs,
   readTenantSeatAllowance,
@@ -607,6 +610,32 @@ const {
   loggerInfo: console.info,
   loggerError: console.error,
   loggerLog: console.log,
+});
+
+const {
+  handleListStripeCatalogRequest,
+  handleCreateStripeCatalogPlanRequest,
+  handleListStripeCheckoutPlansRequest,
+} = createStripeCatalogHttpEndpointAdapters({
+  admin,
+  verifyFirebaseAuthFromRequest,
+  executeListStripeCatalogHttpAction,
+  executeCreateStripeCatalogPlanHttpAction,
+  executeListStripeCheckoutPlansHttpAction,
+  executeListStripeCatalogAction,
+  executeCreateStripeCatalogPlanAction,
+  executeListStripeCheckoutPlansAction,
+  assertPlatformAdminActor,
+  loadStripeIntegrationRuntime,
+  normalizeBillingPlanKey,
+  buildStripeRecommendedLookupKey,
+  buildStripeCatalogPlanMetadata,
+  assertTenantBillingActorPermission,
+  readCheckoutApiConfig,
+  resolveStripePlanPrefixByWorkspaceType,
+  buildStripePlanMappingFromDocData,
+  formatPlanAmountLabel,
+  billingProviderStripe: BILLING_PROVIDER_STRIPE,
 });
 
 exports.testSankhyaAuthentication = onRequest(
@@ -957,23 +986,7 @@ exports.listStripeCatalog = onRequest(
     timeoutSeconds: 90,
     secrets: STRIPE_RUNTIME_SECRETS,
   },
-  async (request, response) => {
-    if (request.method !== 'POST' && request.method !== 'GET') {
-      response.status(405).json({ error: 'method_not_allowed' });
-      return;
-    }
-
-    const result = await executeListStripeCatalogHttpAction({
-      request,
-      firestore: admin.firestore(),
-      verifyFirebaseAuthFromRequest,
-      executeListStripeCatalogAction,
-      assertPlatformAdminActor,
-      loadStripeIntegrationRuntime,
-    });
-
-    response.status(result.status).json(result.body);
-  },
+  handleListStripeCatalogRequest,
 );
 
 exports.createStripeCatalogPlan = onRequest(
@@ -983,27 +996,7 @@ exports.createStripeCatalogPlan = onRequest(
     timeoutSeconds: 90,
     secrets: STRIPE_RUNTIME_SECRETS,
   },
-  async (request, response) => {
-    if (request.method !== 'POST') {
-      response.status(405).json({ error: 'method_not_allowed' });
-      return;
-    }
-
-    const result = await executeCreateStripeCatalogPlanHttpAction({
-      request,
-      firestore: admin.firestore(),
-      verifyFirebaseAuthFromRequest,
-      executeCreateStripeCatalogPlanAction,
-      assertPlatformAdminActor,
-      loadStripeIntegrationRuntime,
-      normalizeBillingPlanKey,
-      buildStripeRecommendedLookupKey,
-      buildStripeCatalogPlanMetadata,
-      timestampFromDate: (date) => admin.firestore.Timestamp.fromDate(date),
-    });
-
-    response.status(result.status).json(result.body);
-  },
+  handleCreateStripeCatalogPlanRequest,
 );
 
 exports.listStripeCheckoutPlans = onRequest(
@@ -1012,28 +1005,7 @@ exports.listStripeCheckoutPlans = onRequest(
     region: 'us-central1',
     timeoutSeconds: 45,
   },
-  async (request, response) => {
-    if (request.method !== 'POST' && request.method !== 'GET') {
-      response.status(405).json({ error: 'method_not_allowed' });
-      return;
-    }
-
-    const result = await executeListStripeCheckoutPlansHttpAction({
-      request,
-      firestore: admin.firestore(),
-      verifyFirebaseAuthFromRequest,
-      executeListStripeCheckoutPlansAction,
-      assertTenantBillingActorPermission,
-      readCheckoutApiConfig,
-      resolveStripePlanPrefixByWorkspaceType,
-      buildStripePlanMappingFromDocData,
-      formatPlanAmountLabel,
-      normalizeBillingPlanKey,
-      billingProviderStripe: BILLING_PROVIDER_STRIPE,
-    });
-
-    response.status(result.status).json(result.body);
-  },
+  handleListStripeCheckoutPlansRequest,
 );
 
 exports.createBillingCheckoutSession = onRequest(
