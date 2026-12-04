@@ -355,6 +355,9 @@ const {
   createRuntimeAuthAndAsaasAdapters,
 } = require('./src/billing/runtime_auth_and_asaas_adapter_helpers');
 const {
+  createTenantSeatEnforcementAdapter,
+} = require('./src/billing/tenant_seat_enforcement_adapter_helpers');
+const {
   parseDateToUnixMs,
   readMembershipOrderingMs,
   readTenantSeatAllowance,
@@ -424,6 +427,18 @@ const executeSankhyaDbExplorerQuery = createSankhyaDbExplorerQueryExecutor({
   extractSankhyaXmlError,
   normalizeDbExplorerRows,
 });
+
+const { enforceTenantSeatAllowanceForTenant } =
+  createTenantSeatEnforcementAdapter({
+    enforceTenantSeatAllowanceForTenantHelper,
+    shouldEnforceTenantSeatAllowance,
+    readTenantSeatAllowance,
+    readMembershipOrderingMs,
+    parseDateToUnixMs,
+    writeTenantMembershipAuditEvent,
+    seatGraceDays: TENANT_SEAT_OVER_LIMIT_GRACE_DAYS,
+    seatEnforcementActorUid: TENANT_SEAT_ENFORCEMENT_ACTOR_UID,
+  });
 
 const {
   processBillingWebhookEvent,
@@ -1321,27 +1336,6 @@ exports.manageTenantBillingSelfService = onRequest(
     response.status(result.status).json(result.body);
   },
 );
-
-async function enforceTenantSeatAllowanceForTenant({
-  firestore,
-  tenantId,
-  tenantDoc = null,
-  nowDate = new Date(),
-}) {
-  return enforceTenantSeatAllowanceForTenantHelper({
-    firestore,
-    tenantId,
-    tenantDoc,
-    nowDate,
-    shouldEnforceTenantSeatAllowance,
-    readTenantSeatAllowance,
-    readMembershipOrderingMs,
-    parseDateToUnixMs,
-    writeTenantMembershipAuditEvent,
-    seatGraceDays: TENANT_SEAT_OVER_LIMIT_GRACE_DAYS,
-    seatEnforcementActorUid: TENANT_SEAT_ENFORCEMENT_ACTOR_UID,
-  });
-}
 
 exports.auditTenantOwnershipIntegrityDaily = onSchedule(
   { region: 'us-central1', timeoutSeconds: 540, schedule: '17 3 * * *' },
