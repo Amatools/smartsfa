@@ -134,7 +134,8 @@ const {
     enforceTenantSeatAllowanceForTenantHelper,
 } = require('./src/billing/seat_enforcement_runtime_helpers');
 const {
-  auditTenantOwnershipIntegrityDaily,
+  auditTenantOwnershipIntegrityDaily:
+    executeAuditTenantOwnershipIntegrityDailyAction,
 } = require('./src/billing/tenant_ownership_integrity_audit_helpers');
 const {
   executeTenantBillingSelfServiceAction,
@@ -358,6 +359,9 @@ const {
   createTenantSeatEnforcementAdapter,
 } = require('./src/billing/tenant_seat_enforcement_adapter_helpers');
 const {
+  createScheduledManagementAdapters,
+} = require('./src/billing/scheduled_management_adapter_helpers');
+const {
   parseDateToUnixMs,
   readMembershipOrderingMs,
   readTenantSeatAllowance,
@@ -579,6 +583,30 @@ const {
   readNonNegativeInteger,
   loadAsaasInternalPlanMapping,
   resolveAsaasSeatAddonMappingForBasePlan,
+});
+
+const {
+  expireTenantGraceDaily,
+  enforceTenantSeatAllowanceHourly,
+  expireBillingQuotesHourly,
+  expireLegacyOpenBillingQuotesDaily,
+  syncSankhyaPriceTablesNightly,
+  auditTenantOwnershipIntegrityDaily,
+} = createScheduledManagementAdapters({
+  admin,
+  executeExpireTenantGraceDailyAction,
+  executeEnforceTenantSeatAllowanceHourlyAction,
+  executeExpireBillingQuotesHourlyAction,
+  executeExpireLegacyOpenBillingQuotesDailyAction,
+  executeSyncSankhyaPriceTablesNightlyAction,
+  executeAuditTenantOwnershipIntegrityDailyAction,
+  enforceTenantSeatAllowanceForTenant,
+  authenticateInSankhya,
+  readBearerToken,
+  syncSankhyaPriceTablesModule,
+  loggerInfo: console.info,
+  loggerError: console.error,
+  loggerLog: console.log,
 });
 
 exports.testSankhyaAuthentication = onRequest(
@@ -904,44 +932,22 @@ exports.manageTenantBillingState = onRequest(
 
 exports.expireTenantGraceDaily = onSchedule(
   { region: 'us-central1', timeoutSeconds: 540, schedule: '23 2 * * *' },
-  async () => {
-    return executeExpireTenantGraceDailyAction({
-      firestore: admin.firestore(),
-      nowDate: new Date(),
-    });
-  },
+  expireTenantGraceDaily,
 );
 
 exports.enforceTenantSeatAllowanceHourly = onSchedule(
   { region: 'us-central1', timeoutSeconds: 540, schedule: '11 * * * *' },
-  async () => {
-    return executeEnforceTenantSeatAllowanceHourlyAction({
-      firestore: admin.firestore(),
-      nowDate: new Date(),
-      enforceTenantSeatAllowanceForTenant,
-      loggerInfo: console.info,
-    });
-  },
+  enforceTenantSeatAllowanceHourly,
 );
 
 exports.expireBillingQuotesHourly = onSchedule(
   { region: 'us-central1', timeoutSeconds: 540, schedule: '37 * * * *' },
-  async () => {
-    return executeExpireBillingQuotesHourlyAction({
-      firestore: admin.firestore(),
-      nowDate: new Date(),
-    });
-  },
+  expireBillingQuotesHourly,
 );
 
 exports.expireLegacyOpenBillingQuotesDaily = onSchedule(
   { region: 'us-central1', timeoutSeconds: 540, schedule: '43 4 * * *' },
-  async () => {
-    return executeExpireLegacyOpenBillingQuotesDailyAction({
-      firestore: admin.firestore(),
-      nowDate: new Date(),
-    });
-  },
+  expireLegacyOpenBillingQuotesDaily,
 );
 
 exports.listStripeCatalog = onRequest(
@@ -1264,16 +1270,7 @@ exports.syncSankhyaPriceTablesNightly = onSchedule(
     timeZone: 'America/Sao_Paulo',
     timeoutSeconds: 540,
   },
-  async () => {
-    return executeSyncSankhyaPriceTablesNightlyAction({
-      firestore: admin.firestore(),
-      authenticateInSankhya,
-      readBearerToken,
-      syncSankhyaPriceTablesModule,
-      loggerError: console.error,
-      loggerLog: console.log,
-    });
-  },
+  syncSankhyaPriceTablesNightly,
 );
 
 exports.reactivateTenantMembership = onRequest(
@@ -1339,18 +1336,5 @@ exports.manageTenantBillingSelfService = onRequest(
 
 exports.auditTenantOwnershipIntegrityDaily = onSchedule(
   { region: 'us-central1', timeoutSeconds: 540, schedule: '17 3 * * *' },
-  async () => {
-    const firestore = admin.firestore();
-    const { processed, violations } = await auditTenantOwnershipIntegrityDaily({
-      firestore,
-    });
-
-    console.log(
-      JSON.stringify({
-        action: 'auditTenantOwnershipIntegrityDaily',
-        processed,
-        violations,
-      }),
-    );
-  },
+  auditTenantOwnershipIntegrityDaily,
 );
