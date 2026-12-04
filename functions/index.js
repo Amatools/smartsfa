@@ -242,6 +242,9 @@ const {
   executeSyncSankhyaCatalogModuleAction,
 } = require('./src/billing/sankhya_catalog_sync_management_helpers');
 const {
+  createSankhyaSyncAdapterActions,
+} = require('./src/billing/sankhya_sync_adapter_management_helpers');
+const {
   executeValidateEnterpriseOwnerAccess,
 } = require('./src/billing/sankhya_access_validation_helpers');
 const {
@@ -348,6 +351,9 @@ const {
   assertImpersonationSessionConsumable,
   mapImpersonationConsumeError,
 } = require('./src/billing/impersonation_auth_helpers');
+const {
+  createRuntimeAuthAndAsaasAdapters,
+} = require('./src/billing/runtime_auth_and_asaas_adapter_helpers');
 const {
   parseDateToUnixMs,
   readMembershipOrderingMs,
@@ -470,6 +476,95 @@ const {
 if (!admin.apps.length) {
   admin.initializeApp();
 }
+
+const {
+  validateEnterpriseOwnerAccess,
+  syncSankhyaProductsModule,
+  syncSankhyaPriceTablesModule,
+  syncSankhyaTaxRulesModule,
+  syncSankhyaClientesModule,
+  syncSankhyaProductImagesModule,
+} = createSankhyaSyncAdapterActions({
+  admin,
+  crypto,
+  executeValidateEnterpriseOwnerAccess,
+  executeSyncSankhyaProductsModuleAction,
+  executeSyncSankhyaPriceTablesModuleAction,
+  executeSyncSankhyaTaxRulesModuleAction,
+  executeSyncSankhyaClientesModuleAction,
+  executeSyncSankhyaProductImagesModuleAction,
+  normalizeDigits,
+  fetchImpl: fetch,
+  sankhyaProductsPath: SANKHYA_PRODUCTS_PATH,
+  tryParseJson,
+  toCodeString,
+  isZeroCode,
+  temporaryImportLimit: TEMPORARY_IMPORT_LIMIT,
+  fetchSankhyaProductsFiscalData,
+  normalizeSankhyaNumericCodeList,
+  executeSankhyaDbExplorerQuery,
+  readRowValueByAliases,
+  normalizeOrigemMercadoriaCst,
+  toNumberOrNull,
+  resolveInternalProductCode,
+  nextTenantErpProductInternalSequence,
+  readInt,
+  mapSankhyaProductToFirestore,
+  buildProductDocId,
+  normalizePriceTableCodes,
+  buildDefaultPriceTableDocId,
+  upsertDefaultPriceTableDocument,
+  buildTenantProductIndex,
+  buildPriceTableDocId,
+  upsertPriceTableDocument,
+  readPriceRowsFromPayload,
+  normalizeTextToken,
+  buildProductBasePriceDocId,
+  buildDefaultProductBasePriceDocId,
+  buildSankhyaTaxRulesSql,
+  mapSankhyaTaxRuleRow,
+  computeFingerprintHash,
+  buildTaxFingerprintKey,
+  sanitizeKeyToken,
+  buildAutoGroupName,
+  buildAutoGroupDescription,
+  applyTaxGroupsToExistingProducts,
+  buildSankhyaClientesSql,
+  buildClienteDocId,
+  mapSankhyaClienteRow,
+  lookupCepAddress,
+  buildSankhyaProductImageChunksSql,
+  sankhyaImageChunkBytes: SANKHYA_IMAGE_CHUNK_BYTES,
+  detectImageFormat,
+  buildFirebaseDownloadUrl,
+  defaultProductMediaScopeKey: DEFAULT_PRODUCT_MEDIA_SCOPE_KEY,
+  defaultStorageBucket: DEFAULT_STORAGE_BUCKET,
+  loggerError: console.error,
+});
+
+const {
+  verifyFirebaseAuthFromRequest,
+  sha256Hex,
+  createAsaasCheckoutSession,
+  createAsaasBillingQuote,
+} = createRuntimeAuthAndAsaasAdapters({
+  admin,
+  crypto,
+  verifyFirebaseAuthFromRequestHelper,
+  sha256HexHelper,
+  createAsaasCheckoutSessionHelper,
+  createAsaasBillingQuoteHelper,
+  billingProviderAsaas: BILLING_PROVIDER_ASAAS,
+  normalizeBillingPlanKey,
+  resolveAsaasCallbackUrls,
+  loadAsaasIntegrationRuntime,
+  resolveAsaasPlanMapping,
+  buildAsaasCheckoutPayload,
+  fetchAsaasApiJson,
+  readNonNegativeInteger,
+  loadAsaasInternalPlanMapping,
+  resolveAsaasSeatAddonMappingForBasePlan,
+});
 
 exports.testSankhyaAuthentication = onRequest(
   { cors: true, region: 'us-central1', timeoutSeconds: 30 },
@@ -1125,16 +1220,6 @@ exports.consumeImpersonationSession = onRequest(
   },
 );
 
-async function validateEnterpriseOwnerAccess({ firestore, request, tenantId }) {
-  return executeValidateEnterpriseOwnerAccess({
-    firestore,
-    request,
-    tenantId,
-    verifyIdToken: (idToken) => admin.auth().verifyIdToken(idToken),
-    loadTenantMembershipByTenantAndUser,
-  });
-}
-
 exports.fetchSankhyaOperationTypes = onRequest(
   { cors: true, region: 'us-central1', timeoutSeconds: 30 },
   async (request, response) => {
@@ -1175,239 +1260,6 @@ exports.syncSankhyaPriceTablesNightly = onSchedule(
     });
   },
 );
-
-async function updateTenantSyncState({ firestore, tenantId, patch }) {
-  const ref = firestore.collection('tenant_sync_state').doc(tenantId);
-  await ref.set(
-    {
-      tenantId,
-      ...patch,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    },
-    { merge: true },
-  );
-}
-
-async function buildTenantNcmGroupIndex({ firestore, tenantId }) {
-  const snapshot = await firestore
-    .collection('tax_rule_groups')
-    .where('tenantId', '==', tenantId)
-    .select('memberNcms')
-    .get();
-
-  const index = new Map();
-  for (const doc of snapshot.docs) {
-    const memberNcms = doc.data()?.memberNcms;
-    if (!Array.isArray(memberNcms)) {
-      continue;
-    }
-    for (const ncmDigits of memberNcms) {
-      const digits = normalizeDigits(ncmDigits);
-      if (digits) {
-        index.set(digits, doc.id);
-      }
-    }
-  }
-  return index;
-}
-
-async function syncSankhyaProductsModule({
-  firestore,
-  tenantId,
-  baseUrl,
-  bearerToken,
-  xToken,
-}) {
-  return executeSyncSankhyaProductsModuleAction({
-    firestore,
-    tenantId,
-    baseUrl,
-    bearerToken,
-    xToken,
-    fetchImpl: fetch,
-    sankhyaProductsPath: SANKHYA_PRODUCTS_PATH,
-    tryParseJson,
-    toCodeString,
-    isZeroCode,
-    temporaryImportLimit: TEMPORARY_IMPORT_LIMIT,
-    buildTenantNcmGroupIndex,
-    fetchSankhyaProductsFiscalData: (input) =>
-      fetchSankhyaProductsFiscalData({
-        ...input,
-        normalizeSankhyaNumericCodeList,
-        executeSankhyaDbExplorerQuery,
-        toCodeString,
-        readRowValueByAliases,
-        isZeroCode,
-        normalizeOrigemMercadoriaCst,
-        toNumberOrNull,
-      }),
-    resolveInternalProductCode: (input) =>
-      resolveInternalProductCode({
-        ...input,
-        nextTenantErpProductInternalSequence: (seqInput) =>
-          nextTenantErpProductInternalSequence({
-            ...seqInput,
-            readInt,
-            admin,
-          }),
-      }),
-    mapSankhyaProductToFirestore: (input) =>
-      mapSankhyaProductToFirestore({
-        ...input,
-        normalizeOrigemMercadoriaCst,
-        toNumberOrNull,
-        normalizeDigits,
-        buildProductDocId,
-      }),
-    updateTenantSyncState,
-    readInt,
-  });
-}
-
-async function syncSankhyaPriceTablesModule({
-  firestore,
-  tenantId,
-  baseUrl,
-  bearerToken,
-  xToken,
-}) {
-  return executeSyncSankhyaPriceTablesModuleAction({
-    firestore,
-    tenantId,
-    baseUrl,
-    bearerToken,
-    xToken,
-    normalizePriceTableCodes,
-    buildDefaultPriceTableDocId,
-    upsertDefaultPriceTableDocument,
-    buildTenantProductIndex,
-    buildPriceTableDocId,
-    upsertPriceTableDocument,
-    fetchImpl: fetch,
-    tryParseJson,
-    readPriceRowsFromPayload,
-    toCodeString,
-    isZeroCode,
-    toNumberOrNull,
-    normalizeTextToken,
-    buildProductBasePriceDocId,
-    buildDefaultProductBasePriceDocId,
-    updateTenantSyncState,
-    loggerError: console.error,
-  });
-}
-
-async function syncSankhyaTaxRulesModule({
-  firestore,
-  tenantId,
-  baseUrl,
-  bearerToken,
-  xToken,
-}) {
-  return executeSyncSankhyaTaxRulesModuleAction({
-    firestore,
-    tenantId,
-    baseUrl,
-    bearerToken,
-    xToken,
-    buildSankhyaTaxRulesSql,
-    executeSankhyaDbExplorerQuery,
-    mapSankhyaTaxRuleRow,
-    normalizeDigits,
-    computeFingerprintHash,
-    buildTaxFingerprintKey,
-    sanitizeKeyToken,
-    buildAutoGroupName,
-    buildAutoGroupDescription,
-    applyTaxGroupsToExistingProducts: (input) =>
-      applyTaxGroupsToExistingProducts({
-        ...input,
-        normalizeDigits,
-      }),
-    updateTenantSyncState,
-    loggerError: console.error,
-  });
-}
-
-async function syncSankhyaClientesModule({
-  firestore,
-  tenantId,
-  baseUrl,
-  bearerToken,
-  xToken,
-  codigosFiltro,
-}) {
-  return executeSyncSankhyaClientesModuleAction({
-    firestore,
-    tenantId,
-    baseUrl,
-    bearerToken,
-    xToken,
-    codigosFiltro,
-    buildSankhyaClientesSql,
-    executeSankhyaDbExplorerQuery,
-    buildClienteDocId,
-    readRowValueByAliases,
-    mapSankhyaClienteRow,
-    lookupCepAddress: async (cep) =>
-      lookupCepAddress(cep, {
-        fetchImpl: fetch,
-        loggerError: console.error,
-      }),
-    updateTenantSyncState,
-    loggerError: console.error,
-  });
-}
-
-async function syncSankhyaProductImagesModule({
-  firestore,
-  tenantId,
-  baseUrl,
-  bearerToken,
-  xToken,
-}) {
-  return executeSyncSankhyaProductImagesModuleAction({
-    firestore,
-    tenantId,
-    baseUrl,
-    bearerToken,
-    xToken,
-    fetchImpl: fetch,
-    sankhyaProductsPath: SANKHYA_PRODUCTS_PATH,
-    tryParseJson,
-    toCodeString,
-    isZeroCode,
-    temporaryImportLimit: TEMPORARY_IMPORT_LIMIT,
-    buildSankhyaProductImageChunksSql: (productCodes) =>
-      buildSankhyaProductImageChunksSql(productCodes, {
-        chunkSize: SANKHYA_IMAGE_CHUNK_BYTES,
-        normalizeCodeList: normalizeSankhyaNumericCodeList,
-      }),
-    executeSankhyaDbExplorerQuery,
-    readRowValueByAliases,
-    readInt,
-    detectImageFormat,
-    buildFirebaseDownloadUrl,
-    buildProductDocId,
-    defaultProductMediaScopeKey: DEFAULT_PRODUCT_MEDIA_SCOPE_KEY,
-    defaultStorageBucket: DEFAULT_STORAGE_BUCKET,
-    admin,
-    crypto,
-    updateTenantSyncState,
-  });
-}
-
-async function verifyFirebaseAuthFromRequest(request) {
-  return verifyFirebaseAuthFromRequestHelper({
-    request,
-    verifyIdToken: (idToken) => admin.auth().verifyIdToken(idToken),
-  });
-}
-
-function sha256Hex(value) {
-  return sha256HexHelper(value, { crypto });
-}
 
 exports.reactivateTenantMembership = onRequest(
   {
@@ -1469,51 +1321,6 @@ exports.manageTenantBillingSelfService = onRequest(
     response.status(result.status).json(result.body);
   },
 );
-
-async function createAsaasCheckoutSession({
-  firestore,
-  tenantId,
-  tenantData,
-  payload,
-  providerSelection,
-}) {
-  return createAsaasCheckoutSessionHelper({
-    firestore,
-    tenantId,
-    tenantData,
-    payload,
-    providerSelection,
-    billingProviderAsaas: BILLING_PROVIDER_ASAAS,
-    normalizeBillingPlanKey,
-    resolveAsaasCallbackUrls,
-    loadAsaasIntegrationRuntime,
-    resolveAsaasPlanMapping,
-    buildAsaasCheckoutPayload,
-    fetchAsaasApiJson,
-    createAsaasBillingQuote,
-  });
-}
-
-async function createAsaasBillingQuote({
-  firestore,
-  tenantId,
-  tenantData,
-  payload,
-  providerSelection,
-}) {
-  return createAsaasBillingQuoteHelper({
-    firestore,
-    tenantId,
-    tenantData,
-    payload,
-    providerSelection,
-    billingProviderAsaas: BILLING_PROVIDER_ASAAS,
-    normalizeBillingPlanKey,
-    readNonNegativeInteger,
-    loadAsaasInternalPlanMapping,
-    resolveAsaasSeatAddonMappingForBasePlan,
-  });
-}
 
 async function enforceTenantSeatAllowanceForTenant({
   firestore,
