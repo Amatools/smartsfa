@@ -997,18 +997,6 @@
 			],
 			"isBackground": false,
 			"group": "build"
-		},
-		{
-			"label": "firebase deploy full stack now",
-			"type": "shell",
-			"command": "C:/Users/Aureo.Filho/AppData/Roaming/npm/firebase.cmd",
-			"args": [
-				"deploy",
-				"--project=smart-sfa",
-				"--non-interactive"
-			],
-			"isBackground": false,
-			"group": "build"
 		}
 	]
 }
