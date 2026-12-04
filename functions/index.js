@@ -140,6 +140,13 @@ const {
   executeTenantBillingSelfServiceAction,
 } = require('./src/billing/self_service_management_helpers');
 const {
+  executeCreateImpersonationSessionAction,
+  executeConsumeImpersonationSessionAction,
+} = require('./src/billing/impersonation_session_management_helpers');
+const {
+  executeReactivateTenantMembershipAction,
+} = require('./src/billing/tenant_membership_reactivation_management_helpers');
+const {
   executeManageTenantBillingStateAction,
 } = require('./src/billing/tenant_billing_state_management_helpers');
 const {
@@ -160,6 +167,53 @@ const {
 const {
   executeCreateStripePortalSessionAction,
 } = require('./src/billing/stripe_portal_session_management_helpers');
+const {
+  executeHandleStripeWebhookAction,
+} = require('./src/billing/stripe_webhook_management_helpers');
+const {
+  executeCreateStripeCheckoutSessionHttpAction,
+  executeCreateStripePortalSessionHttpAction,
+} = require('./src/billing/stripe_http_management_helpers');
+const {
+  executeListStripeCatalogHttpAction,
+  executeCreateStripeCatalogPlanHttpAction,
+  executeListStripeCheckoutPlansHttpAction,
+} = require('./src/billing/stripe_catalog_http_management_helpers');
+const {
+  executeReconcileStripeTenantHttpAction,
+  executeReconcileAsaasTenantHttpAction,
+  executeReconcileAllStripeTenantsHttpAction,
+} = require('./src/billing/tenant_reconcile_http_management_helpers');
+const {
+  executeCreateBillingCheckoutSessionHttpAction,
+  executeCreateBillingQuoteHttpAction,
+  executeCreateBillingPortalSessionHttpAction,
+  executeListBillingCheckoutPlansHttpAction,
+} = require('./src/billing/billing_http_management_helpers');
+const {
+  executeManageTenantBillingStateHttpAction,
+  executeUpdateBillingSeatAddonsHttpAction,
+} = require('./src/billing/tenant_billing_admin_http_management_helpers');
+const {
+  executeTenantBillingSelfServiceHttpAction,
+} = require('./src/billing/tenant_billing_self_service_http_management_helpers');
+const {
+  executeCreateImpersonationSessionHttpAction,
+  executeConsumeImpersonationSessionHttpAction,
+  executeReactivateTenantMembershipHttpAction,
+} = require('./src/billing/impersonation_http_management_helpers');
+const {
+  executeTestSankhyaAuthenticationHttpAction,
+  executeSyncSankhyaCatalogModuleHttpAction,
+  executeFetchSankhyaOperationTypesHttpAction,
+} = require('./src/billing/sankhya_http_management_helpers');
+const {
+  executeHandleStripeWebhookHttpAction,
+  executeHandleAsaasWebhookHttpAction,
+} = require('./src/billing/webhook_http_management_helpers');
+const {
+  executeHandleAsaasWebhookAction,
+} = require('./src/billing/asaas_webhook_management_helpers');
 const {
   executeCreateStripeCheckoutSessionAction,
 } = require('./src/billing/stripe_checkout_session_management_helpers');
@@ -193,6 +247,9 @@ const {
 const {
   executeFetchSankhyaOperationTypesAction,
 } = require('./src/billing/sankhya_operation_types_management_helpers');
+const {
+  executeTestSankhyaAuthenticationAction,
+} = require('./src/billing/sankhya_authentication_management_helpers');
 const {
   buildSankhyaOperationTypesSql,
   mapSankhyaOperationTypeRow,
@@ -422,63 +479,17 @@ exports.testSankhyaAuthentication = onRequest(
       return;
     }
 
-    const environment = String(request.body?.environment ?? '')
-      .trim()
-      .toLowerCase();
-    const clientId = String(request.body?.clientId ?? '').trim();
-    const clientSecret = String(request.body?.clientSecret ?? '').trim();
-    const xToken = String(request.body?.xToken ?? '').trim();
-
-    if (!['homolog', 'prod'].includes(environment)) {
-      response.status(400).json({
-        error: 'invalid_environment',
-        error_description: 'Use homolog ou prod.',
-      });
-      return;
-    }
-    if (!clientId || !clientSecret || !xToken) {
-      response.status(400).json({
-        error: 'missing_credentials',
-        error_description: 'Client Id, Client Secret e X-Token sao obrigatorios.',
-      });
-      return;
-    }
-
-    const targetUrl =
-      environment === 'prod'
-        ? SANKHYA_PRODUCTION_URL
-        : SANKHYA_SANDBOX_URL;
-    const formBody = new URLSearchParams({
-      client_id: clientId,
-      client_secret: clientSecret,
-      grant_type: 'client_credentials',
+    const result = await executeTestSankhyaAuthenticationHttpAction({
+      request,
+      executeTestSankhyaAuthenticationAction,
+      sankhyaProductionUrl: SANKHYA_PRODUCTION_URL,
+      sankhyaSandboxUrl: SANKHYA_SANDBOX_URL,
+      fetchImpl: fetch,
+      createAbortSignalTimeout: (timeoutMs) => AbortSignal.timeout(timeoutMs),
+      urlSearchParamsClass: URLSearchParams,
     });
 
-    try {
-      const sankhyaResponse = await fetch(targetUrl, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/x-www-form-urlencoded',
-          'x-token': xToken,
-        },
-        body: formBody,
-        signal: AbortSignal.timeout(15000),
-      });
-      const bodyText = await sankhyaResponse.text();
-      let payload = {};
-      try {
-        payload = JSON.parse(bodyText);
-      } catch (_) {
-        payload = Object.fromEntries(new URLSearchParams(bodyText));
-      }
-
-      response.status(sankhyaResponse.status).json(payload);
-    } catch (error) {
-      response.status(502).json({
-        error: 'sankhya_unavailable',
-        error_description: error instanceof Error ? error.message : String(error),
-      });
-    }
+    response.status(result.status).json(result.body);
   },
 );
 
@@ -490,10 +501,10 @@ exports.syncSankhyaCatalogModule = onRequest(
       return;
     }
 
-    const result = await executeSyncSankhyaCatalogModuleAction({
-      firestore: admin.firestore(),
+    const result = await executeSyncSankhyaCatalogModuleHttpAction({
       request,
-      requestBody: request.body,
+      firestore: admin.firestore(),
+      executeSyncSankhyaCatalogModuleAction,
       validateEnterpriseOwnerAccess,
       authenticateInSankhya,
       readBearerToken,
@@ -521,217 +532,25 @@ exports.createImpersonationSession = onRequest(
       return;
     }
 
-    const targetUid = String(request.body?.targetUid ?? '').trim();
-    const targetTenantId = String(request.body?.targetTenantId ?? '').trim();
-    const targetMembershipId = String(request.body?.targetMembershipId ?? '').trim();
-    const reason = String(request.body?.reason ?? '').trim();
-    const launchOrigin = String(request.body?.launchOrigin ?? '').trim();
-
-    const durationInput = Number(
-      request.body?.durationMinutes ?? IMPERSONATION_DEFAULT_DURATION_MINUTES,
-    );
-    const durationMinutes = Number.isFinite(durationInput)
-      ? Math.max(
-          IMPERSONATION_MIN_DURATION_MINUTES,
-          Math.min(IMPERSONATION_MAX_DURATION_MINUTES, Math.floor(durationInput)),
-        )
-      : IMPERSONATION_DEFAULT_DURATION_MINUTES;
-
-    if (!targetUid || !targetTenantId || !targetMembershipId) {
-      response.status(400).json({
-        error: 'missing_target',
-        message: 'targetUid, targetTenantId e targetMembershipId sao obrigatorios.',
-      });
-      return;
-    }
-
-    if (reason.length < 8) {
-      response.status(400).json({
-        error: 'missing_reason',
-        message: 'Informe motivo com ao menos 8 caracteres.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const actorUid = authContext.uid;
-    const actorUserDoc = await firestore.collection('usuarios').doc(actorUid).get();
-    const actorUserData = actorUserDoc.data() || {};
-    const actorPlatformRole = String(actorUserData.platformRole ?? '').trim().toLowerCase();
-    const actorActiveGlobal = actorUserData.ativoGlobal !== false;
-    const actorConsoleEnabled = actorUserData.maintainerConsoleEnabled !== false;
-
-    if (actorPlatformRole !== 'platform_admin' || !actorActiveGlobal || !actorConsoleEnabled) {
-      response.status(403).json({
-        error: 'forbidden',
-        message: 'Apenas platform_admin com console habilitado pode iniciar acesso assistido.',
-      });
-      return;
-    }
-
-    if (actorUid === targetUid) {
-      response.status(400).json({
-        error: 'self_impersonation_not_allowed',
-        message: 'Nao e permitido criar acesso assistido para a propria conta.',
-      });
-      return;
-    }
-
-    const targetUserDoc = await firestore.collection('usuarios').doc(targetUid).get();
-    if (!targetUserDoc.exists) {
-      response.status(404).json({
-        error: 'target_not_found',
-        message: 'Usuario alvo nao encontrado.',
-      });
-      return;
-    }
-
-    const targetUserData = targetUserDoc.data() || {};
-    const targetActiveGlobal = targetUserData.ativoGlobal !== false;
-    if (!targetActiveGlobal) {
-      response.status(400).json({
-        error: 'target_inactive',
-        message: 'Nao e permitido acesso assistido para conta alvo inativa.',
-      });
-      return;
-    }
-
-    const targetMembershipDoc = await firestore
-      .collection('tenant_memberships')
-      .doc(targetMembershipId)
-      .get();
-
-    if (!targetMembershipDoc.exists) {
-      response.status(404).json({
-        error: 'membership_not_found',
-        message: 'Membership alvo nao encontrado.',
-      });
-      return;
-    }
-
-    const targetMembershipData = targetMembershipDoc.data() || {};
-    const membershipUid = String(targetMembershipData.uid ?? '').trim();
-    const membershipTenantId = String(targetMembershipData.tenantId ?? '').trim();
-    const membershipActive = targetMembershipData.ativo === true;
-    const membershipState = String(targetMembershipData.state ?? 'active')
-      .trim()
-      .toLowerCase();
-
-    if (
-      membershipUid !== targetUid ||
-      membershipTenantId !== targetTenantId ||
-      !membershipActive ||
-      membershipState !== 'active'
-    ) {
-      response.status(400).json({
-        error: 'invalid_membership_target',
-        message: 'Membership alvo invalido para o usuario/tenant informado.',
-      });
-      return;
-    }
-
-    const sessionRef = firestore.collection('platform_impersonation_sessions').doc();
-    const sessionId = sessionRef.id;
-    const sessionKey = crypto.randomBytes(24).toString('hex');
-    const sessionKeyHash = sha256Hex(sessionKey);
-    const nowDate = new Date();
-    const expiresAtDate = new Date(
-      nowDate.getTime() + durationMinutes * 60 * 1000,
-    );
-
-    const actorEmail = String(
-      actorUserData.email ?? authContext.email ?? '',
-    ).trim();
-    const actorLabel = resolveUserDisplayLabel(actorUserData, actorEmail, actorUid);
-    const targetEmail = String(targetUserData.email ?? '').trim();
-    const targetLabel = resolveUserDisplayLabel(targetUserData, targetEmail, targetUid);
-
-    await sessionRef.set({
-      sessionId,
-      status: 'issued',
-      actorUid,
-      actorEmail,
-      actorLabel,
-      targetUid,
-      targetTenantId,
-      targetMembershipId,
-      targetEmail,
-      targetDisplayName: targetLabel,
-      reason,
-      durationMinutes,
-      sessionKeyHash,
-      createdAt: admin.firestore.Timestamp.fromDate(nowDate),
-      expiresAt: admin.firestore.Timestamp.fromDate(expiresAtDate),
-      consumedAt: null,
-      consumedByIp: '',
-      consumedUserAgent: '',
-      revokedAt: null,
-      revokedByUid: '',
-      revokedReason: '',
+    const result = await executeCreateImpersonationSessionHttpAction({
+      request,
+      firestore: admin.firestore(),
+      executeCreateImpersonationSessionAction,
+      verifyFirebaseAuthFromRequest,
+      resolveUserDisplayLabel,
+      normalizeLaunchOrigin,
+      sha256Hex,
+      randomBytesHex: (size) => crypto.randomBytes(size).toString('hex'),
+      timestampFromDate: (date) => admin.firestore.Timestamp.fromDate(date),
+      createCustomToken: (uid, customClaims) =>
+        admin.auth().createCustomToken(uid, customClaims),
+      impersonationDefaultDurationMinutes:
+        IMPERSONATION_DEFAULT_DURATION_MINUTES,
+      impersonationMinDurationMinutes: IMPERSONATION_MIN_DURATION_MINUTES,
+      impersonationMaxDurationMinutes: IMPERSONATION_MAX_DURATION_MINUTES,
     });
 
-    await firestore.collection('platform_admin_audit').add({
-      action: 'impersonation_session_started',
-      actorUid,
-      actorEmail,
-      actorLabel,
-      targetUid,
-      targetEmail,
-      targetDisplayName: targetLabel,
-      details: {
-        targetTenantId,
-        targetMembershipId,
-        reason,
-        durationMinutes,
-        sessionId,
-      },
-      createdAt: admin.firestore.Timestamp.fromDate(nowDate),
-    });
-
-    const normalizedOrigin = normalizeLaunchOrigin(launchOrigin, request);
-    const launchQuery =
-      `impersonationSession=${encodeURIComponent(sessionId)}` +
-      `&impersonationKey=${encodeURIComponent(sessionKey)}` +
-      `&impersonationTenantId=${encodeURIComponent(targetTenantId)}` +
-      `&impersonationMembershipId=${encodeURIComponent(targetMembershipId)}` +
-      `&mode=web`;
-    const launchUrl = normalizedOrigin
-      ? `${normalizedOrigin}/?${launchQuery}`
-      : `/?${launchQuery}`;
-
-    let adminRestoreCustomToken = '';
-    try {
-      adminRestoreCustomToken = await admin.auth().createCustomToken(actorUid, {
-        maintainerRestore: true,
-        impersonationSessionId: sessionId,
-      });
-    } catch (error) {
-      console.error(
-        'createImpersonationSession admin restore token failed',
-        error,
-      );
-    }
-
-    response.status(200).json({
-      success: true,
-      sessionId,
-      sessionKey,
-      adminRestoreCustomToken,
-      launchUrl,
-      targetUid,
-      targetTenantId,
-      targetMembershipId,
-      expiresAt: expiresAtDate.toISOString(),
-    });
+    response.status(result.status).json(result.body);
   },
 );
 
@@ -748,46 +567,13 @@ exports.createStripeCheckoutSession = onRequest(
       return;
     }
 
-    const tenantId = String(request.body?.tenantId ?? '').trim();
-    const billingPlanKey = normalizeBillingPlanKey(request.body?.billingPlanKey);
-    const successUrl = String(request.body?.successUrl ?? '').trim();
-    const cancelUrl = String(request.body?.cancelUrl ?? '').trim();
-
-    if (!tenantId || !billingPlanKey || !successUrl || !cancelUrl) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message:
-          'tenantId, billingPlanKey, successUrl e cancelUrl sao obrigatorios.',
-      });
-      return;
-    }
-
-    if (!isValidHttpAbsoluteUrl(successUrl) || !isValidHttpAbsoluteUrl(cancelUrl)) {
-      response.status(400).json({
-        error: 'invalid_redirect_url',
-        message: 'successUrl e cancelUrl devem ser URLs HTTP(S) absolutas.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeCreateStripeCheckoutSessionAction({
-      firestore,
-      payload: request.body,
-      tenantId,
-      billingPlanKey,
-      successUrl,
-      cancelUrl,
-      authContext,
+    const result = await executeCreateStripeCheckoutSessionHttpAction({
+      request,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      normalizeBillingPlanKey,
+      isValidHttpAbsoluteUrl,
+      executeCreateStripeCheckoutSessionAction,
       assertTenantBillingActorPermission,
       readCheckoutApiConfig,
       loadStripeIntegrationRuntime,
@@ -813,40 +599,12 @@ exports.createStripePortalSession = onRequest(
       return;
     }
 
-    const tenantId = String(request.body?.tenantId ?? '').trim();
-    const returnUrl = String(request.body?.returnUrl ?? '').trim();
-
-    if (!tenantId || !returnUrl) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'tenantId e returnUrl sao obrigatorios.',
-      });
-      return;
-    }
-
-    if (!isValidHttpAbsoluteUrl(returnUrl)) {
-      response.status(400).json({
-        error: 'invalid_return_url',
-        message: 'returnUrl deve ser URL HTTP(S) absoluta.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeCreateStripePortalSessionAction({
-      firestore,
-      tenantId,
-      returnUrl,
-      authContext,
+    const result = await executeCreateStripePortalSessionHttpAction({
+      request,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      isValidHttpAbsoluteUrl,
+      executeCreateStripePortalSessionAction,
       assertTenantBillingActorPermission,
       readCheckoutApiConfig,
       loadStripeIntegrationRuntime,
@@ -870,68 +628,17 @@ exports.handleStripeWebhook = onRequest(
       return;
     }
 
-    const firestore = admin.firestore();
-    const integrationReady = await loadStripeIntegrationRuntime({
-      firestore,
-      requireWebhookSecret: true,
+    const result = await executeHandleStripeWebhookHttpAction({
+      request,
+      firestore: admin.firestore(),
+      executeHandleStripeWebhookAction,
+      loadStripeIntegrationRuntime,
+      processBillingWebhookEvent,
+      billingProviderStripe: BILLING_PROVIDER_STRIPE,
+      bufferFromJson: (value) => Buffer.from(JSON.stringify(value ?? {})),
     });
-    if (!integrationReady.ok) {
-      response.status(integrationReady.status).json({
-        error: integrationReady.error,
-        message: integrationReady.message,
-      });
-      return;
-    }
 
-    const signatureHeader = String(
-      request.headers['stripe-signature'] ?? '',
-    ).trim();
-    if (!signatureHeader) {
-      response.status(400).json({
-        error: 'missing_signature',
-        message: 'Header stripe-signature ausente.',
-      });
-      return;
-    }
-
-    let event;
-    try {
-      const rawBody =
-        request.rawBody ?? Buffer.from(JSON.stringify(request.body ?? {}));
-      event = integrationReady.stripeClient.webhooks.constructEvent(
-        rawBody,
-        signatureHeader,
-        integrationReady.webhookSecret,
-      );
-    } catch (error) {
-      response.status(400).json({
-        error: 'invalid_webhook_signature',
-        message: error instanceof Error ? error.message : String(error),
-      });
-      return;
-    }
-
-    try {
-      const processing = await processBillingWebhookEvent({
-        firestore,
-        providerKey: BILLING_PROVIDER_STRIPE,
-        event,
-        enabledEvents: integrationReady.enabledEvents,
-        stripeClient: integrationReady.stripeClient,
-      });
-
-      response.status(200).json({
-        received: true,
-        ignored: processing.ignored,
-        duplicate: processing.duplicate,
-        tenantId: processing.tenantId,
-      });
-    } catch (error) {
-      response.status(500).json({
-        error: 'webhook_processing_failed',
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
+    response.status(result.status).json(result.body);
   },
 );
 
@@ -948,238 +655,20 @@ exports.handleAsaasWebhook = onRequest(
       return;
     }
 
-    const firestore = admin.firestore();
-    const integrationConfig = await readAsaasIntegrationConfig(firestore);
-    const sandboxToken = String(
-      process.env.ASAAS_WEBHOOK_TOKEN_SANDBOX ?? '',
-    ).trim();
-    const productionToken = String(
-      process.env.ASAAS_WEBHOOK_TOKEN_PRODUCTION ?? '',
-    ).trim();
+    const result = await executeHandleAsaasWebhookHttpAction({
+      request,
+      firestore: admin.firestore(),
+      executeHandleAsaasWebhookAction,
+      readAsaasIntegrationConfig,
+      processBillingWebhookEvent,
+      createAsaasWebhookFallbackEventId,
+      billingProviderAsaas: BILLING_PROVIDER_ASAAS,
+      sandboxWebhookToken: process.env.ASAAS_WEBHOOK_TOKEN_SANDBOX,
+      productionWebhookToken: process.env.ASAAS_WEBHOOK_TOKEN_PRODUCTION,
+      logError: console.error,
+    });
 
-    if (!sandboxToken && !productionToken) {
-      response.status(503).json({
-        error: 'integration_not_ready',
-        message:
-          'Webhook token Asaas ausente. Configure ASAAS_WEBHOOK_TOKEN_SANDBOX ou ASAAS_WEBHOOK_TOKEN_PRODUCTION.',
-      });
-      return;
-    }
-
-    const authorizationHeader = String(request.headers.authorization ?? '').trim();
-    const tokenFromAuthorization = authorizationHeader.toLowerCase().startsWith('bearer ')
-      ? authorizationHeader.slice(7).trim()
-      : '';
-    const tokenHeader = String(
-      request.headers['asaas-access-token'] ??
-        request.headers['access_token'] ??
-        request.headers['access-token'] ??
-        tokenFromAuthorization ??
-        '',
-    ).trim();
-    if (!tokenHeader) {
-      response.status(401).json({
-        error: 'missing_auth_token',
-        message: 'Header asaas-access-token ausente.',
-      });
-      return;
-    }
-
-    let matchedEnvironment = '';
-    if (sandboxToken && tokenHeader === sandboxToken) {
-      matchedEnvironment = 'sandbox';
-    }
-    if (productionToken && tokenHeader === productionToken) {
-      matchedEnvironment = 'production';
-    }
-
-    if (!matchedEnvironment) {
-      response.status(401).json({
-        error: 'invalid_auth_token',
-        message: 'Token de autenticacao do webhook Asaas invalido.',
-      });
-      return;
-    }
-
-    const eventPayload =
-      request.body && typeof request.body === 'object' ? request.body : {};
-    const eventType = String(eventPayload?.event ?? '').trim();
-    const eventId = String(eventPayload?.id ?? '').trim();
-
-    if (!eventType) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'Evento Asaas sem campo event.',
-      });
-      return;
-    }
-
-    const enabledSet = new Set(
-      (integrationConfig.webhookEvents || [])
-        .map((item) => String(item ?? '').trim())
-        .filter((item) => item),
-    );
-
-    if (enabledSet.size > 0 && !enabledSet.has(eventType)) {
-      response.status(200).json({
-        received: true,
-        ignored: true,
-        duplicate: false,
-        reason: 'event_not_enabled',
-        eventType,
-        webhookEnvironment: matchedEnvironment,
-      });
-      return;
-    }
-
-    const eventDocId = eventId
-      ? `asaas_${eventId}`
-      : createAsaasWebhookFallbackEventId(eventPayload);
-    const eventRef = firestore.collection('billing_webhook_events').doc(eventDocId);
-    let duplicate = false;
-
-    const payloadPreview = (() => {
-      try {
-        const serialized = JSON.stringify(eventPayload ?? {});
-        return serialized.length > 12000
-          ? `${serialized.slice(0, 12000)}...[truncated]`
-          : serialized;
-      } catch (_) {
-        return '';
-      }
-    })();
-
-    try {
-      await firestore.runTransaction(async (transaction) => {
-        const existingDoc = await transaction.get(eventRef);
-        if (existingDoc.exists) {
-          const existingData = existingDoc.data() || {};
-          const status = String(existingData.processingStatus ?? '')
-            .trim()
-            .toLowerCase();
-          if (status === 'success') {
-            duplicate = true;
-            return;
-          }
-
-          const retryCount = Number(existingData.retryCount ?? 0);
-          transaction.set(
-            eventRef,
-            {
-              provider: BILLING_PROVIDER_ASAAS,
-              eventId: eventDocId,
-              type: eventType,
-              receivedAt: new Date().toISOString(),
-              processingStatus: 'processing',
-              retryCount: Number.isFinite(retryCount) ? retryCount + 1 : 1,
-              webhookEnvironment: matchedEnvironment,
-              payloadPreview,
-            },
-            { merge: true },
-          );
-          return;
-        }
-
-        transaction.set(eventRef, {
-          provider: BILLING_PROVIDER_ASAAS,
-          eventId: eventDocId,
-          type: eventType,
-          receivedAt: new Date().toISOString(),
-          processingStatus: 'processing',
-          retryCount: 0,
-          webhookEnvironment: matchedEnvironment,
-          payloadPreview,
-        });
-      });
-    } catch (error) {
-      console.error('asaas webhook dedup persistence failed', {
-        eventId: eventDocId,
-        eventType,
-        webhookEnvironment: matchedEnvironment,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-
-    if (duplicate) {
-      response.status(200).json({
-        received: true,
-        ignored: false,
-        duplicate: true,
-        eventId: eventDocId,
-        eventType,
-        webhookEnvironment: matchedEnvironment,
-      });
-      return;
-    }
-
-    try {
-      const processing = await processBillingWebhookEvent({
-        firestore,
-        providerKey: BILLING_PROVIDER_ASAAS,
-        event: eventPayload,
-        enabledEvents: integrationConfig.webhookEvents,
-        stripeClient: null,
-        asaasRuntime: {
-          environment: matchedEnvironment,
-        },
-      });
-
-      try {
-        await eventRef.set(
-          {
-            tenantId: processing.tenantId,
-            processedAt: new Date().toISOString(),
-            processingStatus: 'success',
-            errorMessage: '',
-          },
-          { merge: true },
-        );
-      } catch (error) {
-        console.error('asaas webhook success persistence failed', {
-          eventId: eventDocId,
-          eventType,
-          webhookEnvironment: matchedEnvironment,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-
-      response.status(200).json({
-        received: true,
-        ignored: processing.ignored,
-        duplicate: false,
-        eventId: eventDocId,
-        eventType,
-        tenantId: processing.tenantId,
-        billingStatus: processing.billingStatus,
-        provider: BILLING_PROVIDER_ASAAS,
-        webhookEnvironment: matchedEnvironment,
-      });
-    } catch (error) {
-      try {
-        await eventRef.set(
-          {
-            processedAt: new Date().toISOString(),
-            processingStatus: 'error',
-            errorMessage: error instanceof Error ? error.message : String(error),
-          },
-          { merge: true },
-        );
-      } catch (persistError) {
-        console.error('asaas webhook error persistence failed', {
-          eventId: eventDocId,
-          eventType,
-          webhookEnvironment: matchedEnvironment,
-          error: persistError instanceof Error
-            ? persistError.message
-            : String(persistError),
-        });
-      }
-
-      response.status(500).json({
-        error: 'webhook_processing_failed',
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
+    response.status(result.status).json(result.body);
   },
 );
 
@@ -1196,31 +685,11 @@ exports.reconcileStripeTenant = onRequest(
       return;
     }
 
-    const tenantId = String(request.body?.tenantId ?? '').trim();
-    const reason = String(request.body?.reason ?? '').trim();
-    if (!tenantId) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'tenantId e obrigatorio.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeReconcileStripeTenantAction({
-      firestore,
-      tenantId,
-      reason,
-      authContext,
+    const result = await executeReconcileStripeTenantHttpAction({
+      request,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      executeReconcileStripeTenantAction,
       assertPlatformAdminActor,
       loadStripeIntegrationRuntime,
       reconcileTenantBillingState,
@@ -1245,31 +714,11 @@ exports.reconcileAsaasTenant = onRequest(
       return;
     }
 
-    const tenantId = String(request.body?.tenantId ?? '').trim();
-    const reason = String(request.body?.reason ?? '').trim();
-    if (!tenantId) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'tenantId e obrigatorio.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeReconcileAsaasTenantAction({
-      firestore,
-      tenantId,
-      reason,
-      authContext,
+    const result = await executeReconcileAsaasTenantHttpAction({
+      request,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      executeReconcileAsaasTenantAction,
       assertPlatformAdminActor,
       loadBillingProviderRuntime,
       reconcileTenantBillingState,
@@ -1294,27 +743,12 @@ exports.reconcileAllStripeTenants = onRequest(
       return;
     }
 
-    const dryRun = request.body?.dryRun === true;
-    const limitInput = Number(request.body?.limit ?? STRIPE_SYNC_BATCH_LIMIT);
-    const limit = Number.isFinite(limitInput)
-      ? Math.max(1, Math.min(500, Math.floor(limitInput)))
-      : STRIPE_SYNC_BATCH_LIMIT;
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeReconcileAllStripeTenantsAction({
-      firestore,
-      dryRun,
-      limit,
-      authContext,
+    const result = await executeReconcileAllStripeTenantsHttpAction({
+      request,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      executeReconcileAllStripeTenantsAction,
+      stripeSyncBatchLimit: STRIPE_SYNC_BATCH_LIMIT,
       assertPlatformAdminActor,
       loadStripeIntegrationRuntime,
       reconcileTenantBillingState,
@@ -1338,66 +772,11 @@ exports.manageTenantBillingState = onRequest(
       return;
     }
 
-    const tenantId = String(request.body?.tenantId ?? '').trim();
-    const action = String(request.body?.action ?? '').trim().toLowerCase();
-    const reason = String(request.body?.reason ?? '').trim().slice(0, 240);
-    const manualSeatAdjustment = {
-      manualIncludedSeats: request.body?.manualIncludedSeats,
-      manualAddonSeats: request.body?.manualAddonSeats,
-      manualOverrideDays: request.body?.manualOverrideDays,
-    };
-
-    if (!tenantId) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'tenantId e obrigatorio.',
-      });
-      return;
-    }
-
-    const supportedActions = new Set([
-      'grant_7_days',
-      'grant_30_days',
-      'normalize_billing',
-      'suspend_billing',
-      'clear_plan_link',
-      'adjust_seats_manual',
-    ]);
-    if (!supportedActions.has(action)) {
-      response.status(400).json({
-        error: 'invalid_action',
-        message:
-          'Acao invalida. Use grant_7_days, grant_30_days, normalize_billing, suspend_billing, clear_plan_link ou adjust_seats_manual.',
-      });
-      return;
-    }
-
-    if (action === 'adjust_seats_manual' && !reason) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'reason e obrigatorio para ajuste manual de seats.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeManageTenantBillingStateAction({
-      firestore,
-      tenantId,
-      action,
-      reason,
-      manualSeatAdjustment,
-      providerHint: String(request.body?.provider ?? '').trim(),
-      authContext,
+    const result = await executeManageTenantBillingStateHttpAction({
+      request,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      executeManageTenantBillingStateAction,
       assertPlatformAdminActor,
       readCheckoutApiConfig,
       resolveTenantBillingProviderKey,
@@ -1468,22 +847,11 @@ exports.listStripeCatalog = onRequest(
       return;
     }
 
-    const payload = request.method === 'GET' ? request.query : request.body;
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeListStripeCatalogAction({
-      firestore,
-      payload,
-      authContext,
+    const result = await executeListStripeCatalogHttpAction({
+      request,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      executeListStripeCatalogAction,
       assertPlatformAdminActor,
       loadStripeIntegrationRuntime,
     });
@@ -1505,22 +873,11 @@ exports.createStripeCatalogPlan = onRequest(
       return;
     }
 
-    const payload = request.body || {};
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeCreateStripeCatalogPlanAction({
-      firestore,
-      payload,
-      authContext,
+    const result = await executeCreateStripeCatalogPlanHttpAction({
+      request,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      executeCreateStripeCatalogPlanAction,
       assertPlatformAdminActor,
       loadStripeIntegrationRuntime,
       normalizeBillingPlanKey,
@@ -1545,30 +902,11 @@ exports.listStripeCheckoutPlans = onRequest(
       return;
     }
 
-    const payload = request.method === 'GET' ? request.query : request.body;
-    const tenantId = String(payload?.tenantId ?? '').trim();
-    if (!tenantId) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'tenantId e obrigatorio.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeListStripeCheckoutPlansAction({
-      firestore,
-      tenantId,
-      authContext,
+    const result = await executeListStripeCheckoutPlansHttpAction({
+      request,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      executeListStripeCheckoutPlansAction,
       assertTenantBillingActorPermission,
       readCheckoutApiConfig,
       resolveStripePlanPrefixByWorkspaceType,
@@ -1595,35 +933,12 @@ exports.createBillingCheckoutSession = onRequest(
       return;
     }
 
-    const payload = request.body && typeof request.body === 'object'
-      ? request.body
-      : {};
-    const tenantId = String(payload?.tenantId ?? '').trim();
-    if (!tenantId) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'tenantId e obrigatorio.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeCreateBillingCheckoutSessionAction({
-      firestore,
+    const result = await executeCreateBillingCheckoutSessionHttpAction({
       request,
       response,
-      payload,
-      tenantId,
-      authContext,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      executeCreateBillingCheckoutSessionAction,
       assertTenantBillingActorPermission,
       readCheckoutApiConfig,
       resolveCheckoutApiProviderSelection,
@@ -1654,33 +969,11 @@ exports.createBillingQuote = onRequest(
       return;
     }
 
-    const payload = request.body && typeof request.body === 'object'
-      ? request.body
-      : {};
-    const tenantId = String(payload?.tenantId ?? '').trim();
-    if (!tenantId) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'tenantId e obrigatorio.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeCreateBillingQuoteAction({
-      firestore,
-      payload,
-      tenantId,
-      authContext,
+    const result = await executeCreateBillingQuoteHttpAction({
+      request,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      executeCreateBillingQuoteAction,
       assertTenantBillingActorPermission,
       readCheckoutApiConfig,
       resolveCheckoutApiProviderSelection,
@@ -1705,35 +998,12 @@ exports.createBillingPortalSession = onRequest(
       return;
     }
 
-    const payload = request.body && typeof request.body === 'object'
-      ? request.body
-      : {};
-    const tenantId = String(payload?.tenantId ?? '').trim();
-    if (!tenantId) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'tenantId e obrigatorio.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeCreateBillingPortalSessionAction({
-      firestore,
+    const result = await executeCreateBillingPortalSessionHttpAction({
       request,
       response,
-      payload,
-      tenantId,
-      authContext,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      executeCreateBillingPortalSessionAction,
       assertTenantBillingActorPermission,
       readCheckoutApiConfig,
       resolveCheckoutApiProviderSelection,
@@ -1766,47 +1036,13 @@ exports.updateBillingSeatAddons = onRequest(
       return;
     }
 
-    const payload =
-      request.body && typeof request.body === 'object'
-        ? request.body
-        : {};
-    const tenantId = String(payload?.tenantId ?? '').trim();
-    const billingPlanKey = normalizeBillingPlanKey(payload?.billingPlanKey);
-    const addonSeatsDelta = readNonNegativeInteger(payload?.addonSeatsDelta, 0);
-
-    if (!tenantId) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'tenantId e obrigatorio.',
-      });
-      return;
-    }
-
-    if (addonSeatsDelta <= 0 || addonSeatsDelta > 10) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'addonSeatsDelta deve ser inteiro entre 1 e 10.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeUpdateBillingSeatAddonsAction({
-      firestore,
-      payload,
-      tenantId,
-      billingPlanKey,
-      addonSeatsDelta,
-      authContext,
+    const result = await executeUpdateBillingSeatAddonsHttpAction({
+      request,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      normalizeBillingPlanKey,
+      readNonNegativeInteger,
+      executeUpdateBillingSeatAddonsAction,
       assertTenantBillingActorPermission,
       readCheckoutApiConfig,
       resolveCheckoutApiProviderSelection,
@@ -1834,39 +1070,12 @@ exports.listBillingCheckoutPlans = onRequest(
       return;
     }
 
-    const payload =
-      request.method === 'GET'
-        ? request.query
-        : request.body && typeof request.body === 'object'
-          ? request.body
-          : {};
-
-    const tenantId = String(payload?.tenantId ?? '').trim();
-    if (!tenantId) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'tenantId e obrigatorio.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeListBillingCheckoutPlansAction({
-      firestore,
+    const result = await executeListBillingCheckoutPlansHttpAction({
       request,
       response,
-      payload,
-      tenantId,
-      authContext,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      executeListBillingCheckoutPlansAction,
       assertTenantBillingActorPermission,
       readCheckoutApiConfig,
       resolveCheckoutApiProviderSelection,
@@ -1898,174 +1107,21 @@ exports.consumeImpersonationSession = onRequest(
       return;
     }
 
-    const sessionId = String(request.body?.sessionId ?? '').trim();
-    const sessionKey = String(request.body?.sessionKey ?? '').trim();
-    if (!sessionId || !sessionKey) {
-      response.status(400).json({
-        error: 'missing_session_data',
-        message: 'sessionId e sessionKey sao obrigatorios.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const sessionRef = firestore.collection('platform_impersonation_sessions').doc(sessionId);
-    const requestIp = resolveRequestIp(request);
-    const userAgent = String(request.headers['user-agent'] ?? '').trim().slice(0, 300);
-    const sessionKeyHash = sha256Hex(sessionKey);
-    const nowDate = new Date();
-
-    let sessionData = null;
-    try {
-      await firestore.runTransaction(async (tx) => {
-        const sessionDoc = await tx.get(sessionRef);
-        if (!sessionDoc.exists) {
-          throw new Error('session_not_found');
-        }
-
-        const data = sessionDoc.data() || {};
-        assertImpersonationSessionConsumable({
-          data,
-          sessionKeyHash,
-          nowDate,
-        });
-        sessionData = data;
-      });
-    } catch (error) {
-      const code = error instanceof Error ? error.message : String(error);
-      const responseMap = mapImpersonationConsumeError(code);
-      response.status(responseMap.status).json({
-        error: responseMap.error,
-        message: responseMap.message,
-      });
-      return;
-    }
-
-    const actorUid = String(sessionData?.actorUid ?? '').trim();
-    const actorEmail = String(sessionData?.actorEmail ?? '').trim();
-    const actorLabel = String(sessionData?.actorLabel ?? '').trim();
-    const targetUid = String(sessionData?.targetUid ?? '').trim();
-    const targetTenantId = String(sessionData?.targetTenantId ?? '').trim();
-    const targetMembershipId = String(sessionData?.targetMembershipId ?? '').trim();
-    const targetEmail = String(sessionData?.targetEmail ?? '').trim();
-    const targetDisplayName = String(sessionData?.targetDisplayName ?? '').trim();
-    const reason = String(sessionData?.reason ?? '').trim();
-    const expiresAtTimestamp = sessionData?.expiresAt;
-    const expiresAtDate =
-      expiresAtTimestamp && typeof expiresAtTimestamp.toDate === 'function'
-        ? expiresAtTimestamp.toDate()
-        : null;
-
-    if (!targetUid) {
-      response.status(400).json({
-        error: 'invalid_target_uid',
-        message: 'Sessao de impersonation sem usuario alvo valido.',
-      });
-      return;
-    }
-
-    const targetUserDoc = await firestore.collection('usuarios').doc(targetUid).get();
-    if (!targetUserDoc.exists) {
-      response.status(404).json({
-        error: 'target_not_found',
-        message: 'Usuario alvo nao encontrado para consumo da sessao.',
-      });
-      return;
-    }
-
-    const targetUserData = targetUserDoc.data() || {};
-    if (targetUserData.ativoGlobal === false) {
-      response.status(400).json({
-        error: 'target_inactive',
-        message: 'Conta alvo inativa para acesso assistido.',
-      });
-      return;
-    }
-
-    let customToken = '';
-    try {
-      customToken = await admin.auth().createCustomToken(targetUid, {
-        impersonation: true,
-        impersonatedByUid: actorUid,
-        impersonationSessionId: sessionId,
-        impersonationTenantId: targetTenantId,
-        impersonationMembershipId: targetMembershipId,
-      });
-    } catch (error) {
-      console.error(
-        'consumeImpersonationSession createCustomToken failed',
-        error,
-      );
-      response.status(500).json({
-        error: 'custom_token_generation_failed',
-        message:
-          'Falha interna ao preparar autenticacao da sessao assistida. Tente novamente.',
-      });
-      return;
-    }
-
-    const consumedAtDate = new Date();
-    try {
-      await firestore.runTransaction(async (tx) => {
-        const sessionDoc = await tx.get(sessionRef);
-        if (!sessionDoc.exists) {
-          throw new Error('session_not_found');
-        }
-
-        const data = sessionDoc.data() || {};
-        assertImpersonationSessionConsumable({
-          data,
-          sessionKeyHash,
-          nowDate: consumedAtDate,
-        });
-
-        tx.update(sessionRef, {
-          status: 'consumed',
-          consumedAt: admin.firestore.Timestamp.fromDate(consumedAtDate),
-          consumedByIp: requestIp,
-          consumedUserAgent: userAgent,
-        });
-      });
-    } catch (error) {
-      const code = error instanceof Error ? error.message : String(error);
-      const responseMap = mapImpersonationConsumeError(code);
-      response.status(responseMap.status).json({
-        error: responseMap.error,
-        message: responseMap.message,
-      });
-      return;
-    }
-
-    try {
-      await firestore.collection('platform_admin_audit').add({
-        action: 'impersonation_session_consumed',
-        actorUid,
-        actorEmail,
-        actorLabel,
-        targetUid,
-        targetEmail,
-        targetDisplayName,
-        details: {
-          targetTenantId,
-          targetMembershipId,
-          reason,
-          sessionId,
-          consumedByIp: requestIp,
-        },
-        createdAt: admin.firestore.Timestamp.fromDate(consumedAtDate),
-      });
-    } catch (error) {
-      console.error('consumeImpersonationSession audit write failed', error);
-    }
-
-    response.status(200).json({
-      success: true,
-      customToken,
-      targetUid,
-      targetTenantId,
-      targetMembershipId,
-      expiresAt: expiresAtDate ? expiresAtDate.toISOString() : '',
+    const result = await executeConsumeImpersonationSessionHttpAction({
+      request,
+      firestore: admin.firestore(),
+      executeConsumeImpersonationSessionAction,
+      resolveRequestIp,
+      sha256Hex,
+      assertImpersonationSessionConsumable,
+      mapImpersonationConsumeError,
+      timestampFromDate: (date) => admin.firestore.Timestamp.fromDate(date),
+      createCustomToken: (uid, customClaims) =>
+        admin.auth().createCustomToken(uid, customClaims),
+      logError: console.error,
     });
+
+    response.status(result.status).json(result.body);
   },
 );
 
@@ -2087,8 +1143,9 @@ exports.fetchSankhyaOperationTypes = onRequest(
       return;
     }
 
-    const result = await executeFetchSankhyaOperationTypesAction({
-      requestBody: request.body,
+    const result = await executeFetchSankhyaOperationTypesHttpAction({
+      request,
+      executeFetchSankhyaOperationTypesAction,
       authenticateInSankhya,
       readBearerToken,
       buildSankhyaOperationTypesSql,
@@ -2352,55 +1409,6 @@ function sha256Hex(value) {
   return sha256HexHelper(value, { crypto });
 }
 
-function normalizeMembershipState(rawState) {
-  return String(rawState ?? 'active').trim().toLowerCase();
-}
-
-function resolveIncludedSeatsForActivation(tenantData) {
-  const billingIncludedSeats = readNonNegativeInteger(
-    tenantData.billingSeatsIncluded,
-    0,
-  );
-  if (billingIncludedSeats > 0) {
-    return billingIncludedSeats;
-  }
-
-  const seatEnforcementIncludedSeats = readNonNegativeInteger(
-    tenantData.seatEnforcementIncludedSeats,
-    0,
-  );
-  if (seatEnforcementIncludedSeats > 0) {
-    return seatEnforcementIncludedSeats;
-  }
-
-  const seatEnforcementLimitConfigured = readNonNegativeInteger(
-    tenantData.seatEnforcementLimitConfigured,
-    0,
-  );
-  const seatEnforcementAddonSeats = readNonNegativeInteger(
-    tenantData.seatEnforcementAddonSeats,
-    0,
-  );
-  const inferredIncludedSeats =
-    seatEnforcementLimitConfigured - seatEnforcementAddonSeats;
-  if (inferredIncludedSeats > 0) {
-    return inferredIncludedSeats;
-  }
-
-  const seatAllowance = readTenantSeatAllowance(tenantData);
-  return readNonNegativeInteger(seatAllowance.includedSeats, 1);
-}
-
-function resolveAddonSeatsForActivation(tenantData) {
-  return readNonNegativeInteger(
-    tenantData.billingSeatsAddon,
-    readNonNegativeInteger(
-      tenantData.billingSeatAddons,
-      readNonNegativeInteger(tenantData.seatEnforcementAddonSeats, 0),
-    ),
-  );
-}
-
 exports.reactivateTenantMembership = onRequest(
   {
     cors: true,
@@ -2413,241 +1421,18 @@ exports.reactivateTenantMembership = onRequest(
       return;
     }
 
-    const payload =
-      request.body && typeof request.body === 'object' ? request.body : {};
-
-    const membershipId = String(payload?.membershipId ?? '').trim();
-    const tenantIdFromPayload = String(payload?.tenantId ?? '').trim();
-    if (!membershipId) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'membershipId e obrigatorio.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const actorUid = String(authContext.uid ?? '').trim();
-    const actorUserDoc = await firestore.collection('usuarios').doc(actorUid).get();
-    const actorUserData = actorUserDoc.data() || {};
-    const actorPlatformRole = String(actorUserData.platformRole ?? '')
-      .trim()
-      .toLowerCase();
-    const actorIsPlatformAdmin =
-      actorPlatformRole === 'platform_admin' &&
-      actorUserData.ativoGlobal !== false &&
-      actorUserData.maintainerConsoleEnabled !== false;
-
-    const membershipRef = firestore.collection('tenant_memberships').doc(membershipId);
-    const membershipDoc = await membershipRef.get();
-    if (!membershipDoc.exists) {
-      response.status(404).json({
-        error: 'membership_not_found',
-        message: 'Membership nao encontrado.',
-      });
-      return;
-    }
-
-    const membershipData = membershipDoc.data() || {};
-    const tenantId = String(membershipData.tenantId ?? '').trim();
-    const targetUid = String(membershipData.uid ?? '').trim();
-    const targetRole = String(membershipData.role ?? '').trim().toLowerCase();
-    const targetOwnerId = String(membershipData.ownerId ?? '').trim();
-
-    if (!tenantId) {
-      response.status(400).json({
-        error: 'invalid_membership_tenant',
-        message: 'Membership sem tenantId valido.',
-      });
-      return;
-    }
-
-    if (tenantIdFromPayload && tenantIdFromPayload !== tenantId) {
-      response.status(400).json({
-        error: 'tenant_mismatch',
-        message: 'tenantId do payload nao confere com o membership informado.',
-      });
-      return;
-    }
-
-    if (targetUid === actorUid && !actorIsPlatformAdmin) {
-      response.status(403).json({
-        error: 'self_reactivation_forbidden',
-        message: 'Nao e permitido reativar o proprio membership por este fluxo.',
-      });
-      return;
-    }
-
-    let canManageTarget = actorIsPlatformAdmin;
-    let actorMembership = null;
-
-    if (!canManageTarget) {
-      actorMembership = await loadTenantMembershipByTenantAndUser({
-        firestore,
-        tenantId,
-        uid: actorUid,
-      });
-
-      if (!actorMembership) {
-        response.status(403).json({
-          error: 'actor_membership_not_found',
-          message: 'Usuario autenticado sem membership ativa no tenant.',
-        });
-        return;
-      }
-
-      const actorRole = String(actorMembership.role ?? '').trim().toLowerCase();
-      const actorState = normalizeMembershipState(actorMembership.state);
-      const actorActive = actorMembership.ativo === true && actorState === 'active';
-      if (!actorActive) {
-        response.status(403).json({
-          error: 'actor_membership_inactive',
-          message: 'Somente membership ativo pode reativar usuarios.',
-        });
-        return;
-      }
-
-      if (actorRole === 'owner') {
-        canManageTarget = targetRole !== 'owner' && targetOwnerId === actorUid;
-      } else if (actorRole === 'representante') {
-        canManageTarget =
-          targetRole === 'vendedor' &&
-          String(membershipData.representanteId ?? '').trim() === actorUid &&
-          String(membershipData.gerenteId ?? '').trim() ===
-            String(actorMembership.gerenteId ?? '').trim() &&
-          targetOwnerId === String(actorMembership.ownerId ?? '').trim();
-      }
-    }
-
-    if (!canManageTarget) {
-      response.status(403).json({
-        error: 'actor_cannot_manage_target',
-        message: 'Actor sem permissao para reativar este membership.',
-      });
-      return;
-    }
-
-    const tenantDoc = await firestore.collection('tenants').doc(tenantId).get();
-    const tenantData = tenantDoc.data() || {};
-    const activeMembershipSnapshot = await firestore
-      .collection('tenant_memberships')
-      .where('tenantId', '==', tenantId)
-      .where('ativo', '==', true)
-      .get();
-
-    const activeMemberships = activeMembershipSnapshot.docs.filter((doc) => {
-      const data = doc.data() || {};
-      return normalizeMembershipState(data.state) === 'active';
+    const result = await executeReactivateTenantMembershipHttpAction({
+      request,
+      firestore: admin.firestore(),
+      executeReactivateTenantMembershipAction,
+      verifyFirebaseAuthFromRequest,
+      loadTenantMembershipByTenantAndUser,
+      writeTenantMembershipAuditEvent,
+      readNonNegativeInteger,
+      readTenantSeatAllowance,
     });
 
-    const targetAlreadyActive =
-      membershipData.ativo === true &&
-      normalizeMembershipState(membershipData.state) === 'active';
-
-    const includedSeats = resolveIncludedSeatsForActivation(tenantData);
-    const addonSeats = resolveAddonSeatsForActivation(tenantData);
-    const configuredLimit = Math.max(1, includedSeats + addonSeats);
-    const effectiveLimit = Math.max(configuredLimit, activeMemberships.length);
-    const projectedActiveMembers = targetAlreadyActive
-      ? activeMemberships.length
-      : activeMemberships.length + 1;
-
-    if (projectedActiveMembers > effectiveLimit) {
-      response.status(409).json({
-        error: 'seat_limit_reached',
-        message:
-          `Limite de usuarios ativos atingido (${activeMemberships.length}/${effectiveLimit}). ` +
-          'Adicione expansoes de seats para continuar.',
-        details: {
-          tenantId,
-          includedSeats,
-          addonSeats,
-          configuredLimit,
-          effectiveLimit,
-          activeMembers: activeMemberships.length,
-          projectedActiveMembers,
-        },
-      });
-      return;
-    }
-
-    const nowIso = new Date().toISOString();
-    await membershipRef.set(
-      {
-        ativo: true,
-        state: 'active',
-        revokedByUid: null,
-        revokedReason: null,
-        revokedAt: null,
-        lastSyncedAt: nowIso,
-        updatedAt: nowIso,
-      },
-      { merge: true },
-    );
-
-    try {
-      await writeTenantMembershipAuditEvent({
-        firestore,
-        tenantId,
-        membershipId,
-        action: 'membership_reactivated',
-        actorUid,
-        details: {
-          reason: 'reactivated_via_function_fallback',
-          actorRole: actorIsPlatformAdmin
-            ? 'platform_admin'
-            : String(actorMembership?.role ?? '').trim().toLowerCase(),
-        },
-        createdAtIso: nowIso,
-      });
-    } catch (error) {
-      console.error('reactivateTenantMembership audit write failed', {
-        tenantId,
-        membershipId,
-        actorUid,
-        error,
-      });
-    }
-
-    response.status(200).json({
-      ok: true,
-      tenantId,
-      membershipId,
-      actorUid,
-      activeMembers: projectedActiveMembers,
-      effectiveLimit,
-      includedSeats,
-      addonSeats,
-      membership: {
-        membershipId,
-        tenantId,
-        uid: targetUid,
-        role: targetRole,
-        ativo: true,
-        defaultTenant: membershipData.defaultTenant === true,
-        ownerId: String(membershipData.ownerId ?? ''),
-        gerenteId: String(membershipData.gerenteId ?? ''),
-        representanteId: String(membershipData.representanteId ?? ''),
-        vendedorId: String(membershipData.vendedorId ?? ''),
-        state: 'active',
-        activeSellerChildrenCount: Number(membershipData.activeSellerChildrenCount || 0),
-        activeRepresentativeChildrenCount: Number(
-          membershipData.activeRepresentativeChildrenCount || 0,
-        ),
-        activeSubordinateCount: Number(membershipData.activeSubordinateCount || 0),
-        userName: String(membershipData.userName ?? ''),
-        userEmail: String(membershipData.userEmail ?? ''),
-      },
-    });
+    response.status(result.status).json(result.body);
   },
 );
 
@@ -2664,47 +1449,12 @@ exports.manageTenantBillingSelfService = onRequest(
       return;
     }
 
-    const payload = request.body && typeof request.body === 'object'
-      ? request.body
-      : {};
-
-    const tenantId = String(payload?.tenantId ?? '').trim();
-    const action = normalizeBillingSelfServiceAction(payload?.action);
-    const reason = String(payload?.reason ?? '').trim().slice(0, 240);
-
-    if (!tenantId) {
-      response.status(400).json({
-        error: 'invalid_payload',
-        message: 'tenantId e obrigatorio.',
-      });
-      return;
-    }
-
-    if (!action) {
-      response.status(400).json({
-        error: 'invalid_action',
-        message: 'Acao invalida. Use stop_renewal ou cancel_now.',
-      });
-      return;
-    }
-
-    const firestore = admin.firestore();
-    const authContext = await verifyFirebaseAuthFromRequest(request);
-    if (!authContext.ok) {
-      response.status(authContext.status).json({
-        error: authContext.error,
-        message: authContext.message,
-      });
-      return;
-    }
-
-    const result = await executeTenantBillingSelfServiceAction({
-      firestore,
-      payload,
-      tenantId,
-      action,
-      reason,
-      authContext,
+    const result = await executeTenantBillingSelfServiceHttpAction({
+      request,
+      firestore: admin.firestore(),
+      verifyFirebaseAuthFromRequest,
+      normalizeBillingSelfServiceAction,
+      executeTenantBillingSelfServiceAction,
       assertTenantBillingActorPermission,
       readCheckoutApiConfig,
       resolveCheckoutApiProviderSelection,

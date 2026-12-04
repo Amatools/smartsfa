@@ -4,7 +4,7 @@
   "scripts": {
     "check": "node --check index.js",
     "test": "node --test test",
-    "test:smoke": "node --test test/billing",
+    "test:smoke": "node --test test/billing/*.test.js",
     "validate:fast": "npm run check && npm run test:smoke"
   },
   "engines": {
